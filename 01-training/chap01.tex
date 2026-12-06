@@ -15,7 +15,7 @@
 
 \subsection{Input}
 
-The tokenizer splits text into pieces called \defn{tokens} and maps each piece to an integer ID. The training loop groups \code{B} sequences of \code{T} token IDs into a \defn{batch} for processing together. It stores the batch in a \defn{tensor}, an array of numbers whose \defn{shape} gives the size of each dimension. The batch has shape \mbox{\shape{[B, T]}}, with one row per sequence and one column per token position. Typical sequence lengths range from \code{4,096} to \code{131,072} tokens.
+The tokenizer splits text into pieces called \defn{tokens} and maps each piece to an integer ID. The training loop groups \code{B} sequences of \code{T} token IDs into a \defn{batch} for processing together. The training loop stores the batch in a \defn{tensor} (an array of numbers whose \defn{shape} gives the size of each dimension). The batch has shape \mbox{\shape{[B, T]}}, with one row per sequence and one column per token position. Typical sequence lengths range from \code{4,096} to \code{131,072} tokens.
 
 \begin{itemize}
     \item Vocabulary size \code{V}: total number of distinct token IDs, namely \code{152,064} (Qwen2.5), \code{129,280} (DeepSeek-V3), and \code{192} (our toy model: 128 English characters plus 64 learned merges).
@@ -44,21 +44,20 @@ The tokenizer splits text into pieces called \defn{tokens} and maps each piece t
     \end{tabular}\par}
 \end{itemize}
 
-\subsection[Four Phases of One Training Step]{\todo\ Four Phases of One Training Step}
+\subsection{Four Phases of One Training Step}
 
 \begin{enumerate}[label=(\alph*), leftmargin=*]
-    \item The \term{forward pass} computes next-token scores from \code{x}, the array of token IDs constructed in Section~\ref{sec:next-token-prediction}. This input tensor has shape \mbox{\shape{[B, T-1]}}, with \code{B} rows for the sequences and \code{T-1} columns for the input positions.
+    \item The \term{forward pass} computes next-token scores from the input array \code{x} constructed in Section~\ref{sec:next-token-prediction}. This input tensor holds integer token IDs and has shape \mbox{\shape{[B, T-1]}}, with \code{B} rows for the sequences and \code{T-1} columns for the input positions.
     \begin{itemize}
         \item For each sequence \code{b} and input position \code{t}, the model produces \code{V} raw scores called \defn{logits}, one per token ID in the vocabulary. The output has shape \shape{[B, T-1, V]}, where the third dimension indexes the vocabulary scores.
-        \item \defn{Softmax} converts the logits at each position into a probability distribution over the vocabulary. For each token, softmax divides the exponential of its score by the sum of the exponentials of all scores at that position. For example, logits \code{[2, 1, 0]} produce probabilities of approximately \code{[0.665, 0.245, 0.090]}.
-        \item The name comes from the binary \defn{logit}, the log-odds \(\log(p/(1-p))\) of an outcome with probability \(p\). With a vocabulary, the difference \(z_i-z_j\) between the logits for token IDs \(i\) and \(j\) equals \(\log(p_i/p_j)\), where \(p_i\) and \(p_j\) are the corresponding softmax probabilities.
-        \item \defn{Intermediate activations} are tensors computed from the current batch before the final logits, such as the embedding vectors and the hidden vectors passed between Transformer blocks. Training saves selected activations for the backward pass. For example, when a linear projection computes \(Y=XW\), it saves the input activations \(X\) to determine how changes to the weight matrix \(W\) affect the loss.
+        \item \defn{Softmax} converts the logits at each position into a probability distribution over the vocabulary. Direct proportional normalization fails whenever raw logits are negative, sum to zero, or shift by a constant offset; exponentiation guarantees strictly positive weights that depend only on score differences. For each token, softmax divides the exponential of its score by the sum of the exponentials of all scores at that position. For example, logits \code{[2, 1, 0]} give exponentials \(e^2 \approx 7.39\), \(e^1 \approx 2.72\), and \(e^0 = 1\) (summing to \(11.11\)), which divide by \(11.11\) to produce probabilities of approximately \code{[0.665, 0.245, 0.090]}.
+        \item \defn{Intermediate activations} are tensors computed from the current batch before the final logits, such as the embedding vectors and the hidden vectors passed between Transformer blocks. Training saves selected activations for the backward pass. For example, when a linear projection computes \(Y=XW\), the training loop saves the input activations \(X\) to determine how changes to the weight matrix \(W\) affect the loss.
     \end{itemize}
-    \item The \term{loss} measures how well the predictions match the target tensor \code{y}. Cross-entropy takes the negative logarithm of the probability assigned to each target token \code{y[b, t]} and averages these values into a single number. Assigning a higher probability to the target token reduces its contribution to the loss.
+    \item \todo\ The \term{loss} measures how well the predictions match the target tensor \code{y}. Cross-entropy takes the negative logarithm of the probability assigned to each target token \code{y[b, t]} and averages these values into a single number. Assigning a higher probability to the target token reduces its contribution to the loss.
     \item \begin{samepage}
     In the \term{backward pass}, \defn{backpropagation} starts from the loss and applies the chain rule in reverse through the operations of the forward pass. This computes a \defn{gradient} for each trainable weight tensor, with one derivative per weight describing how a small change to that weight affects the loss. For the projection \(Y=XW\), the weight gradient is \(X^{\mathsf{T}}G\), where \(G\) is the gradient of the loss with respect to \(Y\). Computing this product requires the input activations \(X\) saved in the forward pass.
     \par\end{samepage}
-    \item In the \term{optimizer step}, AdamW uses the gradients to update the weights. It maintains moving averages of the gradients (\code{m}) and their squares (\code{v}) to determine the updates. The training loop clears the gradients before computing the next batch's gradients.
+    \item In the \term{optimizer step}, AdamW uses the gradients to update the weights. AdamW maintains moving averages of the gradients (\code{m}) and their squares (\code{v}) to determine the updates. The training loop clears the gradients before computing the next batch's gradients.
 \end{enumerate}
 
 \subsection{Core Systems Property of Training}
@@ -73,7 +72,7 @@ The tokenizer splits text into pieces called \defn{tokens} and maps each piece t
 \section{Inside a Transformer Block}
 
 \noindent\begin{minipage}{\linewidth}
-In this section, \code{T} denotes the number of tokens fed into the model per sequence.
+Below, \code{T} denotes the number of tokens fed into the model per sequence.
 
 Modern LLMs (Qwen, DeepSeek, and Llama) share the same pre-norm decoder-only skeleton with \code{L} identical Transformer layers:
 \begin{lstlisting}
