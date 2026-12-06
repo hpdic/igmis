@@ -19,8 +19,10 @@ Systems-first lecture notes (in LaTeX) on how modern generative AI models are tr
 | Chapter | Topic | Lecture Notes | Lab Guide | Code | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **01** | LLM Training Systems | [01-training/chap01.tex](01-training/chap01.tex) | [01-training/lab01.tex](01-training/lab01.tex) | [tiny_train.py](01-training/code/tiny_train.py) | Draft |
-| **02** | Autoregressive Inference: Prefill and Decode | `02-autoregressive-inference/chap02.tex` | `02-autoregressive-inference/lab02.tex` | Planned | Planned |
-| **03** | Diffusion-Based LLMs | `03-diffusion-llm/chap03.tex` | `03-diffusion-llm/lab03.tex` | Planned | Planned |
+| **02** | LLM Inference Systems | [02-inference/chap02.tex](02-inference/chap02.tex) | Planned | Planned | Planned |
+| **03** | Vector Search Systems | [03-vector-search/chap03.tex](03-vector-search/chap03.tex) | Planned | Planned | Planned |
+| **04** | Parallel GPU Systems | [04-parallel-gpu/chap04.tex](04-parallel-gpu/chap04.tex) | Planned | Planned | Planned |
+| **05** | Distributed GPU Systems | [05-distributed-gpu/chap05.tex](05-distributed-gpu/chap05.tex) | Planned | Planned | Planned |
 
 *Lecture notes compile via [igmis.tex](igmis.tex) into [igmis.pdf](igmis.pdf); hands-on lab guides and H100/CPU benchmarks compile via [igmis-labs.tex](igmis-labs.tex) into [igmis-labs.pdf](igmis-labs.pdf).*
 

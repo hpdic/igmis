@@ -7,16 +7,32 @@
 \frontmatter
 \hypersetup{pageanchor=false}
 \begin{titlepage}
+    \raggedright
+    {\color{igmis-accent}\rule{\linewidth}{2.5pt}\par}
     \vspace*{2.2cm}
-    {\sffamily\Huge\bfseries\color{igmis-accent} Introduction to Generative\\Machine Intelligence Systems\par}
+    {\fontsize{28}{35}\selectfont\sffamily\bfseries\color{igmis-accent}
+        Introduction to Generative\\
+        Machine Intelligence Systems\par}
+    \vspace{0.65cm}
+    {\fontsize{13}{18}\selectfont\sffamily\color{igmis-muted}
+        Based on the author's lecture notes at the University of Washington\par}
+    \vspace{1.4cm}
+    {\color{igmis-accent}\rule{3.2cm}{1.2pt}\par}
     \vspace{1.2cm}
-    {\color{igmis-rule}\rule{\linewidth}{0.8pt}}
-    \vspace{1.2cm}
-    {\sffamily\large Dongfang Zhao (dzhao@uw.edu)\par}
-    \vspace{0.15cm}
-    {\sffamily\normalsize\color{igmis-muted} \url{https://github.com/hpdic/igmis}\par}
+    {\fontsize{14}{19}\selectfont\sffamily\bfseries\color{black}
+        By Dongfang Zhao, Ph.D.\par}
+    \vspace{0.25cm}
+    {\fontsize{10.5}{15.5}\selectfont\sffamily\color{igmis-muted}
+        Assistant Professor of Computer Science\\
+        University of Washington, Tacoma School of Engineering and Technology\par}
     \vfill
-    {\sffamily\small\color{igmis-muted} Working Draft (Last updated December 4, 2026)\par}
+    {\color{igmis-rule}\rule{\linewidth}{0.5pt}\par}
+    \vspace{0.35cm}
+    {\sffamily\small\color{igmis-muted}
+        \code{dzhao@uw.edu} \enspace\textperiodcentered\enspace \url{https://github.com/hpdic/igmis}\par}
+    \vspace{0.15cm}
+    {\sffamily\footnotesize\color{igmis-muted}
+        Working Draft \enspace\textperiodcentered\enspace Last updated December 5, 2026 \enspace\textperiodcentered\enspace \textcopyright\ 2026 Dongfang Zhao\par}
 \end{titlepage}
 \hypersetup{pageanchor=true}
 
@@ -24,9 +40,9 @@
 
 \mainmatter
 \input{01-training/chap01}
-
-% Planned chapters:
-% \input{02-autoregressive-inference/chap02}
-% \input{03-diffusion-llm/chap03}
+\input{02-inference/chap02}
+\input{03-vector-search/chap03}
+\input{04-parallel-gpu/chap04}
+\input{05-distributed-gpu/chap05}
 
 \end{document}
