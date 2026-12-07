@@ -14,6 +14,7 @@
 \section{Training Loop}
 
 \subsection{Input}
+\label{sec:input}
 
 The tokenizer splits text into pieces called \defn{tokens} and maps each piece to an integer ID. The training loop groups \code{B} sequences of \code{T} token IDs into a \defn{batch} for processing together. The training loop stores the batch in a \defn{tensor} (an array of numbers whose \defn{shape} gives the size of each dimension). The batch has shape \mbox{\shape{[B, T]}}, with one row per sequence and one column per token position. Typical sequence lengths range from \code{4,096} to \code{131,072} tokens.
 
@@ -89,46 +90,57 @@ The tokenizer splits text into pieces called \defn{tokens} and maps each piece t
 % -----------------------------------------------------------------------------
 \section[Inside a Transformer Block]{\todo\ Inside a Transformer Block}
 
-\noindent\begin{minipage}{\linewidth}
-Below, \code{T} denotes the number of tokens fed into the model per sequence.
-
-Modern LLMs (Qwen, DeepSeek, and Llama) share the same pre-norm decoder-only skeleton with \code{L} identical Transformer layers:
-\begin{lstlisting}
-tokens [B, T]
-  --> Token Embedding ---------------------------------> x [B, T, D]
-        --> Repeat L layers:
-              |-- RMSNorm --> Attention (token mixing) ----> + residual
-              |-- RMSNorm --> FFN or MoE (channel mixing) -> + residual
-        --> Final RMSNorm --> LM Head -----------------> logits [B, T, V]
-\end{lstlisting}
-\end{minipage}
-
-\subsection{Root Mean Square Normalization (RMSNorm)}
-
-RMSNorm rescales each token vector of length \code{D} to unit root-mean-square while preserving shape \shape{[B, T, D]}. RMSNorm skips mean subtraction and requires fewer memory reads than LayerNorm.
-
-\subsection{Attention (Mixing Information Across Tokens)}
+To keep notation concise, \code{T} below denotes the number of tokens fed into the model per sequence (matching the \code{T-1} input positions of Section~\ref{sec:next-token-prediction}). Between the input lookup and the final output projection, a modern decoder-only LLM (predicting each next token solely from earlier tokens) repeats one identical building block called a \defn{Transformer block} \code{L} times in series (for example, \code{L = 80} in Qwen2.5-72B and \code{L = 61} in DeepSeek-V3).
 
 \begin{itemize}
-    \item Linear projections produce queries \code{Q} \shape{[B, H\_q, T, d\_h]}, keys \code{K} \shape{[B, H\_kv, T, d\_h]}, and values \code{V} \shape{[B, H\_kv, T, d\_h]}, where \code{H\_q} is the number of query heads, \code{H\_kv} is the number of key-value heads, and \code{d\_h} is the per-head width satisfying \code{H\_q * d\_h = D}.
-    \item \term{Rotary Position Embedding (RoPE)}: encodes token position by rotating adjacent channel pairs inside \code{Q} and \code{K} according to index \code{t}, adding zero learned parameters.
-    \item \term{Causal mask}: enforces that token \code{t} attends only to positions \code{0} through \code{t}, preventing access to future target tokens.
-    \item An output projection merges all attention heads back to \shape{[B, T, D]}.
-    \item \term{Three attention designs (determining Key-Value, KV, cache size in Chapter 2)}:
+    \item \term{Macro pipeline and shape invariant}: Token Embedding (Section~\ref{sec:input}) converts \shape{[B, T]} integer IDs into \shape{[B, T, D]} vectors. Those vectors then pass sequentially through \code{L} Transformer blocks that share the same structure but hold distinct learned weights. Because every block accepts shape \shape{[B, T, D]} and outputs the exact same shape \shape{[B, T, D]}, blocks stack directly without reshaping. After the last block, a final normalization step and the \defn{Language Modeling (LM) head} (a linear projection of shape \shape{[D, V]}) map \shape{[B, T, D]} into \shape{[B, T, V]} logits.
+    \item \term{Four components inside each block}: each Transformer block takes input tensor \code{x} (shape \shape{[B, T, D]}), computes an intermediate tensor \code{h} (also \shape{[B, T, D]}) through a first sub-block, and computes the block output \code{out} (also \shape{[B, T, D]}) through a second sub-block using four primitives:
     \begin{itemize}
-        \item \term{Multi-Head Attention (MHA)}: \code{H\_kv = H\_q}, yielding the largest \defn{Key-Value (KV) cache}.
-        \item \term{Grouped-Query Attention (GQA, Qwen2.5)}: \code{H\_kv < H\_q}, where multiple query heads share one KV head.
-        \item \term{Multi-head Latent Attention (MLA, DeepSeek-V3)}: projects K and V jointly into a compact latent vector of width \code{d\_c = 512} plus a decoupled RoPE key of width \code{d\_r = 64}, expanding back to full heads on the fly during attention.
+        \item \term{Root Mean Square Normalization (RMSNorm)}: rescales each token vector of length \code{D} before heavy matrix multiplications to keep activation magnitudes numerically stable (detailed in Section~\ref{sec:rmsnorm}).
+        \item \term{Causal Attention}: the only operation inside the block where each token combines information from earlier tokens in the same sequence (detailed in Section~\ref{sec:attention}).
+        \item \term{Feed-Forward Network (FFN) or Mixture-of-Experts (MoE)}: an independent per-token nonlinear transformation that holds the majority of model weights, implemented as a dense FFN in Qwen2.5 and a sparse MoE block in DeepSeek-V3 (detailed in Section~\ref{sec:ffn-moe}).
+        \item \term{Residual connection (\code{+} skip path)}: adds the unmodified input of each sub-block directly onto the sub-block output, giving \mbox{\code{h = x + Attention(RMSNorm(x))}} for the first sub-block and \mbox{\code{out = h + FFN(RMSNorm(h))}} (with \code{MoE} replacing \code{FFN} in sparse models) for the second sub-block.
+    \end{itemize}
+    \item \term{Role of residual connections}: in a 60-layer to 80-layer network without skip paths, backpropagation multiplies gradients sequentially through \code{L} transformations, causing gradients reaching early layers to shrink toward zero (known as \defn{vanishing gradients}). A \defn{residual connection} creates an unobstructed addition path for both activations and gradients straight through all \code{L} layers. Consequently, each block learns a small incremental correction to \code{x} rather than reconstructing the full token representation from scratch.
+    \item Figure~\ref{fig:transformer-block} summarizes this complete pipeline on the left and expands one Transformer block with both residual skip paths on the right.
+\end{itemize}
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{01-training/figures/transformer_block.pdf}
+\caption{Decoder-only LLM pipeline (left) and one Transformer block with residual skips (right).}
+\label{fig:transformer-block}
+\end{figure}
+
+\subsection{Root Mean Square Normalization (RMSNorm)}
+\label{sec:rmsnorm}
+
+\begin{itemize}
+    \item Repeated matrix multiplications and residual additions across dozens of layers can push activation magnitudes toward floating-point overflow or underflow. \defn{RMSNorm} prevents scale drift by dividing every \code{D}-element token vector by its root-mean-square magnitude (keeping typical entries near order 1) and multiplying elementwise by a learned \code{D}-element scale vector, preserving shape \shape{[B, T, D]}.
+    \item Modern LLMs (Qwen, DeepSeek, and Llama) replace older Layer Normalization (LayerNorm) with RMSNorm to cut memory traffic. LayerNorm computes both the mean and the variance over all \code{D} entries before rescaling, whereas RMSNorm omits mean centering for equivalent training quality, requiring fewer passes over HBM at every layer.
+\end{itemize}
+
+\subsection{Attention}
+\label{sec:attention}
+
+\begin{itemize}
+    \item \defn{Attention} enables each token to retrieve relevant context from earlier tokens through three learned linear projections of the input: \defn{queries} (\code{Q}), \defn{keys} (\code{K}), and \defn{values} (\code{V}). Each token produces a query \code{Q} stating what past information that token needs, while every earlier token produces a key \code{K} labeling that token's topic and a value \code{V} carrying that token's content. Dot products between \code{Q} and earlier \code{K} vectors (normalized by softmax into weights summing to 1) score relevance. The weighted sum of earlier \code{V} vectors then forms the context-aware update.
+    \item \term{Multi-head layout, position encoding, and causal masking}: splitting width \code{D} into \code{H\_q} parallel \defn{attention heads} of width \code{d\_h} (\code{H\_q * d\_h = D}) enables one layer to attend to distinct patterns simultaneously (such as syntax and long-range references), yielding \code{Q} \shape{[B, H\_q, T, d\_h]} and \code{K}, \code{V} \shape{[B, H\_kv, T, d\_h]} (where \code{H\_kv} is the number of key-value heads). Because plain dot products ignore word order (making \code{dog bites man} identical to \code{man bites dog}), \defn{Rotary Position Embedding (RoPE)} rotates adjacent coordinate pairs in \code{Q} and \code{K} by angles proportional to position index \code{t}, encoding relative distance with zero learned parameters. A causal mask zeroes out scores after position \code{t}. An output projection then merges all heads back to \shape{[B, T, D]}.
+    \item \term{Three attention designs (setting Chapter 2's KV cache size)}: caching \code{K} and \code{V} over long contexts creates a primary inference memory wall, driving three architectural trade-offs.
+    \begin{itemize}
+        \item \term{Multi-Head Attention (MHA)}: sets \code{H\_kv = H\_q}, assigning one dedicated key and value head to every query head (largest \defn{Key-Value (KV) cache}).
+        \item \term{Grouped-Query Attention (GQA, Qwen2.5)}: sets \code{H\_kv < H\_q} so multiple query heads share one KV head. Qwen2.5-72B pairs 64 query heads with 8 KV heads, shrinking KV cache size by 8$\times$.
+        \item \term{Multi-head Latent Attention (MLA, DeepSeek-V3)}: compresses \code{K} and \code{V} jointly into one compact latent vector of width \code{d\_c = 512} plus a decoupled RoPE key of width \code{d\_r = 64}, expanding back to 128 heads on the fly during attention and shrinking KV cache far beyond GQA.
     \end{itemize}
 \end{itemize}
 
-\subsection{Feed-Forward Network (FFN) and MoE}
-
-Most weights live in the FFN or MoE blocks.
+\subsection{Feed-Forward Network (FFN) and Mixture-of-Experts (MoE)}
+\label{sec:ffn-moe}
 
 \begin{itemize}
-    \item \term{Dense SwiGLU (Qwen2.5)}: two parallel up-projections expand \shape{[B, T, D]} to an intermediate FFN width \shape{[B, T, D\_ff]}; an elementwise product applies the Sigmoid Linear Unit (SiLU) activation to the first branch and multiplies by the second; a down-projection maps back to \shape{[B, T, D]}. Every token executes 100\% of FFN weights.
-    \item \term{Sparse DeepSeekMoE (DeepSeek-V3, layers 4--61)}: a lightweight router projects each token \shape{[D]} to scores over \code{256} routed experts and selects the top \code{8}, alongside \code{1} always-active shared expert. Each expert is a small SwiGLU block (\code{D\_ff = 2048}); consequently, only \code{37B} of \code{671B} total parameters (5.5\%) execute per token.
+    \item Attention only computes weighted averages of existing token vectors and cannot express rich nonlinear transformations alone. Every Transformer block therefore follows attention with a per-token \defn{Feed-Forward Network (FFN)} that processes each token independently (zero cross-token communication), expanding width \code{D} to a wider intermediate width \code{D\_ff}, applying a nonlinearity, and projecting back to \code{D}. In dense LLMs, FFN layers store roughly two-thirds of all model weights.
+    \item \term{Dense SwiGLU (Qwen2.5)}: two parallel up-projections expand \shape{[B, T, D]} to \shape{[B, T, D\_ff]}; an elementwise product applies the Sigmoid Linear Unit (SiLU) activation to the first branch and multiplies by the second branch; a down-projection maps back to \shape{[B, T, D]}. Every token executes 100\% of FFN weights; consequently, compute grows linearly with total parameter count.
+    \item \term{Sparse Mixture-of-Experts (DeepSeek-V3, layers 4--61)}: scaling a dense FFN to hundreds of billions of parameters makes every token prohibitively expensive to compute. \defn{Mixture-of-Experts (MoE)} decouples total parameter capacity from per-token compute by replacing one wide FFN with many smaller expert FFNs and activating only a few per token. In DeepSeek-V3, a lightweight linear \defn{router} scores \code{256} routed experts for each token vector \shape{[D]} and selects the top \code{8}, alongside \code{1} always-active shared expert (each expert is a small SwiGLU block with \code{D\_ff = 2,048}); consequently, only \code{37B} of \code{671B} total parameters (5.5\%) execute per token.
 \end{itemize}
 
 \subsection{Model Comparison}
