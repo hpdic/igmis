@@ -22,20 +22,23 @@ plt.rcParams.update({
 })
 
 # Palette matched to igmis preamble.tex
+# Strict 1-to-1 visual encoding (zero decorative colors):
+#   - Navy blue: ONLY the zoomed Transformer Block container (left stack + dashed frame)
+#   - Green:     ONLY the two residual connections (+x, +h)
+#   - White/ink: Core computation layers inside the block (Causal Attention, FFN/MoE)
+#   - Light gray: Normalization, lookup, and projection layers (all RMSNorm identical)
+#   - Monospace navy text (unboxed): All data tensors
 NAVY = "#1B4F72"
 NAVY_LIGHT = "#D6EAF8"
 MUTED = "#566573"
 TEXT = "#1C2833"
 SLATE_BG = "#F4F6F7"
 SLATE_BD = "#85929E"
-ATTN_BG = "#EBF5FB"
-ATTN_BD = "#2874A6"
-FFN_BG = "#FEF5E7"
-FFN_BD = "#B9770E"
+CORE_BG = "#FFFFFF"
+CORE_BD = "#2C3E50"
 RES_COLOR = "#117A65"
 RES_BG = "#E8F6F3"
 PANEL_BG = "#FAFCFD"
-RULE = "#BDC3C7"
 
 
 def draw_box(ax, x, y, w, h, title, subtitle=None, fc=SLATE_BG, ec=SLATE_BD,
@@ -89,12 +92,12 @@ def main():
     ax.text(lcx, 10.42, "Full Decoder-Only LLM", ha="center", va="center",
             fontsize=11.2, fontweight="bold", color=NAVY)
 
-    # 1. Input Token IDs
-    draw_box(ax, lx + 0.35, 9.26, lw - 0.70, 0.56, "Token IDs  [B, T]",
-             fc="#FFFFFF", ec=RULE, lw=1.0, title_color=MUTED, title_size=8.8)
+    # 1. Input Token IDs (unboxed monospace tensor, matching Logits / Block input / Block output)
+    ax.text(lcx, 9.80, "Token IDs  [B, T]", ha="center", va="center",
+            fontsize=8.9, fontweight="bold", family="monospace", color=NAVY)
 
-    # Arrow 1 (0.68)
-    draw_arrow(ax, lcx, 9.26, lcx, 8.58)
+    # Arrow 1 (0.98)
+    draw_arrow(ax, lcx, 9.56, lcx, 8.58)
 
     # 2. Token Embedding
     draw_box(ax, lx, 7.72, lw, 0.86, "Token Embedding", "Lookup table  [V, D]",
@@ -159,10 +162,10 @@ def main():
     # =========================================================================
     # RIGHT PANEL: Inside One Transformer Block (uniform 0.56+ vertical shafts)
     # =========================================================================
-    mx = 5.52          # main branch left edge
-    mw = 4.65          # main branch box width
+    mx = 5.42          # main branch left edge
+    mw = 4.58          # main branch box width
     mcx = mx + mw / 2.0
-    skip_x = 10.90     # residual skip highway
+    skip_x = 10.68     # residual connection highway
 
     # Top entry tensor cleanly above dashed panel
     ax.text(mcx, 9.80, "Block input  x  [B, T, D]", ha="center", va="center",
@@ -181,10 +184,10 @@ def main():
     # Arrow (0.56)
     draw_arrow(ax, mcx, 7.66, mcx, 7.10)
 
-    # Causal Attention
+    # Causal Attention (core computation layer)
     draw_box(ax, mx, 6.22, mw, 0.88, "Causal Attention",
              "Combines information from earlier tokens",
-             fc=ATTN_BG, ec=ATTN_BD, lw=1.4, title_color=NAVY,
+             fc=CORE_BG, ec=CORE_BD, lw=1.45, title_color=TEXT,
              title_size=9.6, sub_size=7.8)
 
     # Arrow into Add 1 (0.56)
@@ -192,12 +195,12 @@ def main():
     draw_arrow(ax, mcx, 6.22, mcx, add1_y + 0.20)
     draw_plus(ax, mcx, add1_y)
 
-    # Residual skip path 1
+    # Residual connection 1
     ax.plot([mcx, skip_x, skip_x], [split1_y, split1_y, add1_y],
             color=RES_COLOR, lw=1.65, zorder=4)
     draw_arrow(ax, skip_x, add1_y, mcx + 0.21, add1_y, color=RES_COLOR, lw=1.65, zorder=4)
-    ax.text(skip_x + 0.18, (split1_y + add1_y) / 2.0, "Residual\nskip (+x)",
-            ha="left", va="center", fontsize=8.4, fontweight="bold", color=RES_COLOR)
+    ax.text(skip_x + 0.16, (split1_y + add1_y) / 2.0, "Residual\nconnection\n(+x)",
+            ha="left", va="center", fontsize=8.3, fontweight="bold", color=RES_COLOR, linespacing=1.22)
 
     # Mid arrow from Add 1 to RMSNorm 2 (1.04 total: 0.48 above dot, 0.56 below dot)
     split2_y = 4.78
@@ -215,10 +218,10 @@ def main():
     # Arrow (0.56)
     draw_arrow(ax, mcx, 3.52, mcx, 2.96)
 
-    # FFN or MoE
+    # FFN or MoE (core computation layer — same visual style as Causal Attention)
     draw_box(ax, mx, 2.08, mw, 0.88, "FFN (Dense)  or  MoE (Sparse)",
              "Per-token transform (holds most weights)",
-             fc=FFN_BG, ec=FFN_BD, lw=1.4, title_color="#7E5109",
+             fc=CORE_BG, ec=CORE_BD, lw=1.45, title_color=TEXT,
              title_size=9.6, sub_size=7.8)
 
     # Arrow into Add 2 (0.56)
@@ -226,12 +229,12 @@ def main():
     draw_arrow(ax, mcx, 2.08, mcx, add2_y + 0.20)
     draw_plus(ax, mcx, add2_y)
 
-    # Residual skip path 2
+    # Residual connection 2
     ax.plot([mcx, skip_x, skip_x], [split2_y, split2_y, add2_y],
             color=RES_COLOR, lw=1.65, zorder=4)
     draw_arrow(ax, skip_x, add2_y, mcx + 0.21, add2_y, color=RES_COLOR, lw=1.65, zorder=4)
-    ax.text(skip_x + 0.18, (split2_y + add2_y) / 2.0, "Residual\nskip (+h)",
-            ha="left", va="center", fontsize=8.4, fontweight="bold", color=RES_COLOR)
+    ax.text(skip_x + 0.16, (split2_y + add2_y) / 2.0, "Residual\nconnection\n(+h)",
+            ha="left", va="center", fontsize=8.3, fontweight="bold", color=RES_COLOR, linespacing=1.22)
 
     # Bottom exit arrow (0.66) cleanly crossing dashed panel with arrowhead fully below border
     draw_arrow(ax, mcx, add2_y - 0.20, mcx, 0.46)
