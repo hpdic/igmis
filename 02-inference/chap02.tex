@@ -5,12 +5,15 @@
     \item \term{Running examples}: Qwen2.5-72B (dense) and DeepSeek-V3 (MoE) from Chapter 1, plus one request that asks \code{What is the capital of France?} and receives the answer \code{Paris.}
 \end{itemize}
 
-Inference runs only the forward pass of Chapter 1 and drops the loss, the backward pass, and the optimizer step. However, inference cannot compute the whole answer in one pass as training does (Section~\ref{sec:next-token-prediction}), because the answer is unknown in advance and each answer token depends on the preceding answer token. A trained LLM therefore answers a question in two phases (Figure~\ref{fig:generation-loop}):
+Inference runs only the forward pass of Chapter 1 and drops the loss, the backward pass, and the optimizer step. However, inference cannot compute the whole answer in one pass as training does (Section~\ref{sec:next-token-prediction}), because the answer is unknown in advance and each answer token depends on all preceding answer tokens. A trained LLM therefore answers a question in two phases, which share one store of keys and values in GPU memory:
 
 \begin{itemize}
     \item \term{Prefill}: one forward pass over all prompt tokens produces the first answer token (\code{Paris}).
-    \item \term{Decode}: every further forward pass takes only the newest answer token and produces the next answer token (\code{.} and then the end-of-sequence token \code{<eos>}, which stops generation).
+    \item \term{Decode}: every further forward pass runs only the newest answer token through the model and outputs the next answer token (\code{.}, then the end-of-sequence token \code{<eos>} that stops generation).
+    \item \term{KV cache}: every attention layer saves the key and the value of every token that the layer processes in GPU memory. This store is the \defn{Key-Value (KV) cache}. A decode step therefore computes only the newest token, whose attention still reads the cached keys and values of all earlier tokens.
 \end{itemize}
+
+Figure~\ref{fig:generation-loop} traces the example request through both phases. Prefill runs the 7 prompt tokens through the model in one pass and fills 7 KV cache slots, one slot per token with one key and one value per layer. The first answer token \code{Paris} then enters Decode 1 alone. Decode 1 adds one slot for \code{Paris} and attends to all 8 slots. The output token \code{.} of Decode 1 enters Decode 2, which adds a ninth slot and outputs \code{<eos>}. Prefill is compute-bound and sets the \defn{time to first token (TTFT)}, which runs from the arrival of a request to its first answer token. Decode is memory-bound and sets the \defn{time per output token (TPOT)}, which is the average time between consecutive answer tokens (Sections~\ref{sec:prefill} and~\ref{sec:decode}).
 
 Before prefill, the CPU wraps the question in the chat template of the model (special tokens that mark the user turn and the start of the answer) and converts the text into token IDs with the BPE codebook (Section~\ref{sec:input}). During decode, the CPU converts each new answer token ID back into text and streams the text to the user.
 
@@ -22,14 +25,13 @@ Before prefill, the CPU wraps the question in the chat template of the model (sp
 \end{figure}
 
 % -----------------------------------------------------------------------------
-\section{Prefill}
+\section[Prefill]{\todo\ Prefill}
 \label{sec:prefill}
 
 \begin{itemize}
     \item \term{One forward pass over the prompt}: prefill runs all \code{N} prompt tokens through the \code{L} Transformer blocks in one pass, exactly like the forward pass of training on one sequence. Prefill keeps only the logits of the last position, which predict the first answer token. The predictions at earlier positions are discarded, because these predictions concern prompt tokens that are already known.
-    \item \term{KV cache}: during the same pass, every attention layer stores the key and the value of every prompt token in GPU memory. This store is the \defn{Key-Value (KV) cache}. The cached keys and values never change, because the causal mask (Section~\ref{sec:next-token-prediction}) prevents an earlier token from attending to any later token. Decode therefore reuses the cached keys and values at every step instead of recomputing the prompt. Queries need no cache, because at each decode step only the newest token attends to earlier tokens.
-    \item \term{Compute-bound}: every weight matrix multiplies an \shape{[N, K]} activation matrix, which is the same large GEMM as in training (Section~\ref{sec:core-systems}). Prefill therefore keeps Tensor Cores busy for prompts of a few hundred tokens or more, with a running time that grows with prompt length.
-    \item \term{Time to first token (TTFT)}: prefill sets TTFT, which is the time from the arrival of a request to its first answer token.
+    \item \term{Writing the KV cache}: during the same pass, every attention layer writes the key and the value of every prompt token into the KV cache. The cached keys and values never change, because the causal mask (Section~\ref{sec:next-token-prediction}) prevents an earlier token from attending to any later token. Decode can therefore reuse the cached keys and values at every step without changing any result. Queries need no cache, because at each decode step only the newest token attends to earlier tokens.
+    \item \term{Compute-bound}: every weight matrix multiplies an \shape{[N, K]} activation matrix, which is the same large GEMM as in training (Section~\ref{sec:core-systems}). Prefill therefore keeps Tensor Cores busy for prompts of a few hundred tokens or more, with a TTFT that grows with prompt length.
 \end{itemize}
 
 % -----------------------------------------------------------------------------
@@ -40,7 +42,7 @@ Before prefill, the CPU wraps the question in the chat template of the model (sp
     \item \term{One token per step}: each decode step runs only the newest token of each request (shape \shape{[B, 1]} for \code{B} requests) through the \code{L} blocks. In every attention layer, the step computes the query, key, and value of the newest token and appends the new key and value to the KV cache. The step then scores the new query against all cached keys.
     \item \term{Sampling}: sampling picks the next token ID from the \code{V} logits that the LM head produces for the newest position. Greedy decoding picks the largest logit. Temperature sampling divides every logit by a temperature \(\tau\) before softmax and draws one token from the resulting probabilities, where \(\tau < 1\) sharpens and \(\tau > 1\) flattens the distribution. Top-p sampling draws only from the smallest set of tokens whose probabilities sum to at least \(p\). For example, logits \code{[2, 1, 0]} for \code{Paris}, \code{Lyon}, and \code{Rome} give probabilities \code{[0.665, 0.245, 0.090]} (Section~\ref{sec:four-phases}). Greedy decoding then always outputs \code{Paris}, whereas top-p sampling with \(p = 0.9\) keeps only \code{Paris} and \code{Lyon}, whose probabilities sum to \(0.91\). Top-p sampling then outputs \code{Paris} with probability \(0.665 / 0.91 \approx 0.73\).
     \item \term{Memory-bound}: each step multiplies only \code{B} token vectors by every weight matrix, which at \mbox{\code{B = 1}} is the GEMV of Section~\ref{sec:core-systems} with about 1 FLOP per byte. Every step therefore reads all model weights and the whole KV cache from HBM to produce one token per request. For example, Qwen2.5-72B stores 145 GB of BF16 weights, which two H100 GPUs read in at least 22 ms at a combined 6.7 TB per second. A single request on the two GPUs therefore receives at most about 46 tokens per second.
-    \item \term{Time per output token (TPOT)}: decode sets TPOT, which is the average time between consecutive answer tokens. A request therefore takes roughly TTFT plus TPOT times the number of answer tokens.
+    \item \term{Request latency}: a request takes roughly TTFT plus TPOT times the number of answer tokens.
 \end{itemize}
 
 % -----------------------------------------------------------------------------
@@ -69,7 +71,7 @@ Before prefill, the CPU wraps the question in the chat template of the model (sp
 \label{sec:faster-decode}
 
 \begin{itemize}
-    \item \term{Quantization}: decode time is set by the bytes read per step. Weights in 8 bits (FP8 or INT8) halve the bytes of BF16 weights and nearly halve the step time. Similarly, 4-bit weights cut the bytes by 4$\times$. The same quantization also applies to the KV cache.
+    \item \term{Quantization}: decode time is set by the bytes read per step. Weights in 8-bit floating point (FP8) or 8-bit integers (INT8) halve the bytes of BF16 weights and nearly halve the step time. Similarly, 4-bit weights cut the bytes by 4$\times$. The same quantization also applies to the KV cache.
     \item \term{Speculative decoding}: a cheap draft model proposes the next \code{k} tokens; the large model then checks all \code{k} tokens in one forward pass. The check costs about as much as one decode step, because reading the weights sets the step time regardless of how many tokens the step processes. The large model keeps the proposed tokens up to the first rejected token and adds its own token at that position. The rule for accepting a proposed token guarantees the same output distribution as ordinary decoding. Each step therefore emits one or more tokens for the cost of about one step.
     \item \term{Prefill-decode disaggregation}: prefill is compute-bound, whereas decode is memory-bound. On shared GPUs, a long prefill delays the decode steps of every running request and raises TPOT. Disaggregated serving runs prefill and decode on separate GPU pools and transfers the KV cache of each request from a prefill GPU to a decode GPU after prefill.
 \end{itemize}
