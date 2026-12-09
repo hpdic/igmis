@@ -80,6 +80,7 @@ The tokenizer splits text into pieces called \defn{tokens} and maps each piece t
 \end{enumerate}
 
 \subsection{Core Systems Property of Training}
+\label{sec:core-systems}
 
 \begin{itemize}
     \item Modern GPUs execute LLM matrix multiplications on specialized hardware units called \defn{Tensor Cores}. Unlike general-purpose GPU cores that process one scalar value at a time, Tensor Cores multiply small matrix tiles in a single cycle and deliver the vast majority of an accelerator's compute throughput (about 989 trillion floating-point operations per second, TFLOPS, in 16-bit brain floating point, BF16, on an NVIDIA H100 SXM GPU). During training, all \code{N = B * (T-1)} token positions are known upfront; consequently, every linear projection multiplies an activation matrix \shape{[N, K]} by a weight matrix \shape{[K, M]} in one large \defn{General Matrix-Matrix Multiplication (GEMM)} that maps directly onto Tensor Cores.

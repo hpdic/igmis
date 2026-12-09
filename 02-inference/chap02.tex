@@ -1,3 +1,101 @@
 \chapter{LLM Inference Systems}
 
-{\color{igmis-muted}\emph{Content forthcoming.}}
+\begin{itemize}
+    \item \term{Goal}: explain how a trained LLM turns a user question into an answer in two phases with different GPU bottlenecks, and how serving systems answer many users at once.
+    \item \term{Running examples}: Qwen2.5-72B (dense) and DeepSeek-V3 (MoE) from Chapter 1, plus one request that asks \code{What is the capital of France?} and receives the answer \code{Paris.}
+\end{itemize}
+
+Inference runs only the forward pass of Chapter 1 and drops the loss, the backward pass, and the optimizer step. However, inference cannot compute the whole answer in one pass as training does (Section~\ref{sec:next-token-prediction}), because the answer is unknown in advance and each answer token depends on the preceding answer token. A trained LLM therefore answers a question in two phases (Figure~\ref{fig:generation-loop}):
+
+\begin{itemize}
+    \item \term{Prefill}: one forward pass over all prompt tokens produces the first answer token (\code{Paris}).
+    \item \term{Decode}: every further forward pass takes only the newest answer token and produces the next answer token (\code{.} and then the end-of-sequence token \code{<eos>}, which stops generation).
+\end{itemize}
+
+Before prefill, the CPU wraps the question in the chat template of the model (special tokens that mark the user turn and the start of the answer) and converts the text into token IDs with the BPE codebook (Section~\ref{sec:input}). During decode, the CPU converts each new answer token ID back into text and streams the text to the user.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{02-inference/figures/generation_loop.pdf}
+\caption{One request answered by one prefill pass and two decode steps.}
+\label{fig:generation-loop}
+\end{figure}
+
+% -----------------------------------------------------------------------------
+\section{Prefill}
+\label{sec:prefill}
+
+\begin{itemize}
+    \item \term{One forward pass over the prompt}: prefill runs all \code{N} prompt tokens through the \code{L} Transformer blocks in one pass, exactly like the forward pass of training on one sequence. Prefill keeps only the logits of the last position, which predict the first answer token. The predictions at earlier positions are discarded, because these predictions concern prompt tokens that are already known.
+    \item \term{KV cache}: during the same pass, every attention layer stores the key and the value of every prompt token in GPU memory. This store is the \defn{Key-Value (KV) cache}. The cached keys and values never change, because the causal mask (Section~\ref{sec:next-token-prediction}) prevents an earlier token from attending to any later token. Decode therefore reuses the cached keys and values at every step instead of recomputing the prompt. Queries need no cache, because at each decode step only the newest token attends to earlier tokens.
+    \item \term{Compute-bound}: every weight matrix multiplies an \shape{[N, K]} activation matrix, which is the same large GEMM as in training (Section~\ref{sec:core-systems}). Prefill therefore keeps Tensor Cores busy for prompts of a few hundred tokens or more, with a running time that grows with prompt length.
+    \item \term{Time to first token (TTFT)}: prefill sets TTFT, which is the time from the arrival of a request to its first answer token.
+\end{itemize}
+
+% -----------------------------------------------------------------------------
+\section{Decode}
+\label{sec:decode}
+
+\begin{itemize}
+    \item \term{One token per step}: each decode step runs only the newest token of each request (shape \shape{[B, 1]} for \code{B} requests) through the \code{L} blocks. In every attention layer, the step computes the query, key, and value of the newest token and appends the new key and value to the KV cache. The step then scores the new query against all cached keys.
+    \item \term{Sampling}: sampling picks the next token ID from the \code{V} logits that the LM head produces for the newest position. Greedy decoding picks the largest logit. Temperature sampling divides every logit by a temperature \(\tau\) before softmax and draws one token from the resulting probabilities, where \(\tau < 1\) sharpens and \(\tau > 1\) flattens the distribution. Top-p sampling draws only from the smallest set of tokens whose probabilities sum to at least \(p\). For example, logits \code{[2, 1, 0]} for \code{Paris}, \code{Lyon}, and \code{Rome} give probabilities \code{[0.665, 0.245, 0.090]} (Section~\ref{sec:four-phases}). Greedy decoding then always outputs \code{Paris}, whereas top-p sampling with \(p = 0.9\) keeps only \code{Paris} and \code{Lyon}, whose probabilities sum to \(0.91\). Top-p sampling then outputs \code{Paris} with probability \(0.665 / 0.91 \approx 0.73\).
+    \item \term{Memory-bound}: each step multiplies only \code{B} token vectors by every weight matrix, which at \mbox{\code{B = 1}} is the GEMV of Section~\ref{sec:core-systems} with about 1 FLOP per byte. Every step therefore reads all model weights and the whole KV cache from HBM to produce one token per request. For example, Qwen2.5-72B stores 145 GB of BF16 weights, which two H100 GPUs read in at least 22 ms at a combined 6.7 TB per second. A single request on the two GPUs therefore receives at most about 46 tokens per second.
+    \item \term{Time per output token (TPOT)}: decode sets TPOT, which is the average time between consecutive answer tokens. A request therefore takes roughly TTFT plus TPOT times the number of answer tokens.
+\end{itemize}
+
+% -----------------------------------------------------------------------------
+\section{KV Cache Size}
+\label{sec:kv-cache-size}
+
+\begin{itemize}
+    \item \term{Size per token}: every layer caches one key and one value of width \code{d\_h} for each of its \code{H\_kv} key-value heads. With \code{L} layers and 2 bytes per BF16 number, the KV cache takes \mbox{\code{2 * H\_kv * d\_h * L * 2}} bytes per token. The KV cache grows with the total number of tokens in all running requests and, at long context, can take more memory than the weights.
+    \item \term{Multi-Head Attention (MHA)}: every query head has its own key-value head. A model shaped like Qwen2.5-72B with \code{H\_kv = 64} would cache \code{2 * 64 * 128 * 80 * 2} bytes (about 2.6 MB) per token, which means 86 GB of KV cache for one 32K-token conversation.
+    \item \term{Grouped-Query Attention (GQA; Qwen2.5)}: a group of query heads shares one key-value head. Qwen2.5-72B pairs 64 query heads with \code{H\_kv = 8} key-value heads, which shrinks the KV cache 8$\times$ to about 328 KB per token (10.7 GB for 32K tokens).
+    \item \term{Multi-head Latent Attention (MLA; DeepSeek-V3)}: MLA compresses the key and the value of each token into one 512-number latent vector and adds a separate 64-number key that carries the RoPE rotation (Section~\ref{sec:attention}). The KV cache then holds \code{(512 + 64) * 61 * 2} bytes (about 70 KB) per token, or 2.3 GB for 32K tokens. At attention time, learned matrices expand the latent vector back into the keys and values of all 128 heads.
+\end{itemize}
+
+% -----------------------------------------------------------------------------
+\section{Batching and Scheduling}
+\label{sec:batching}
+
+\begin{itemize}
+    \item \term{Batching}: a decode step for \code{B} requests reads every weight matrix once and reuses the matrix for \code{B} tokens, which raises the arithmetic intensity of the weight GEMMs to about \code{B} FLOPs per byte. Throughput therefore grows almost linearly with \code{B} until the weight GEMMs reach the H100 ridge point of about 295 FLOPs per byte or the KV cache fills HBM. Batching does not speed up the attention part, because each request reads its own KV cache, which no other request reuses.
+    \item \term{Continuous batching}: requests arrive at different times and produce answers of different lengths. Static batching waits for the longest answer in a batch and leaves the slots of finished requests idle until then. Continuous batching (introduced by Orca) reschedules the batch at every decode step, so that a finished request leaves at once and a waiting request joins at once.
+    \item \term{PagedAttention}: the KV cache of each request grows by one token per step toward an unknown final length. A contiguous reservation for the maximum length therefore leaves most of the reserved memory unused. PagedAttention (introduced by vLLM) stores the KV cache in fixed-size blocks of, e.g., 16 tokens and maps each request to its blocks through a block table, like virtual-memory pages in an operating system. The serving system then allocates one block at a time, which wastes less than one block per request and fits more requests into each batch.
+\end{itemize}
+
+% -----------------------------------------------------------------------------
+\section{Faster Decode}
+\label{sec:faster-decode}
+
+\begin{itemize}
+    \item \term{Quantization}: decode time is set by the bytes read per step. Weights in 8 bits (FP8 or INT8) halve the bytes of BF16 weights and nearly halve the step time. Similarly, 4-bit weights cut the bytes by 4$\times$. The same quantization also applies to the KV cache.
+    \item \term{Speculative decoding}: a cheap draft model proposes the next \code{k} tokens; the large model then checks all \code{k} tokens in one forward pass. The check costs about as much as one decode step, because reading the weights sets the step time regardless of how many tokens the step processes. The large model keeps the proposed tokens up to the first rejected token and adds its own token at that position. The rule for accepting a proposed token guarantees the same output distribution as ordinary decoding. Each step therefore emits one or more tokens for the cost of about one step.
+    \item \term{Prefill-decode disaggregation}: prefill is compute-bound, whereas decode is memory-bound. On shared GPUs, a long prefill delays the decode steps of every running request and raises TPOT. Disaggregated serving runs prefill and decode on separate GPU pools and transfers the KV cache of each request from a prefill GPU to a decode GPU after prefill.
+\end{itemize}
+
+% -----------------------------------------------------------------------------
+\section{Case Study: Serving DeepSeek-V3}
+\label{sec:serving-deepseek}
+
+\begin{itemize}
+    \item \term{Small KV cache}: MLA keeps the KV cache at about 70 KB per token (Section~\ref{sec:kv-cache-size}), which leaves HBM for large decode batches.
+    \item \term{Expert parallelism}: DeepSeek-V3 spreads the 256 routed experts of each MoE layer over many GPUs. Each MoE layer sends every token vector to the GPUs that hold its 8 selected experts and sends the expert outputs back, which takes two all-to-all exchanges per layer. A decode batch of \code{B} tokens on one GPU routes only about \code{B * 8 / 256 = B / 32} tokens to each expert. A GPU that hosts a single expert instead gathers the tokens that all GPUs route to that expert into one larger batch.
+    \item \term{Disaggregated deployment}: DeepSeek-V3 serves prefill on units of 32 GPUs (4 nodes) and decode on units of 320 GPUs (40 nodes). Within a decode unit, each GPU hosts one expert.
+    \item \term{Speculative decoding with Multi-Token Prediction (MTP)}: DeepSeek-V3 trains an extra MTP module that predicts the token after the next token. Speculative decoding uses this MTP prediction as the draft. DeepSeek-V3 reports that 85\% to 90\% of these drafts are accepted, which delivers 1.8$\times$ the tokens per second.
+\end{itemize}
+
+% -----------------------------------------------------------------------------
+\section{Top-k Selection as a Recurring Primitive}
+\label{sec:topk}
+
+\begin{itemize}
+    \item \term{One recurring operation}: LLM training and inference repeatedly score one query vector against \code{N} candidate vectors with dot products and keep the \code{k} candidates with the largest scores.
+    \begin{itemize}
+        \item \term{MoE routing (training and inference)}: the router scores \(u_t\) against the 256 columns of \(W_{\mathrm{router}}\) and keeps the top 8 experts (Section~\ref{sec:ffn-moe}).
+        \item \term{Sampling (inference)}: each logit is the dot product of the final hidden vector with one column of the LM head. Top-p sampling then keeps only the largest of the \code{V = 129,280} logits of DeepSeek-V3.
+        \item \term{Sparse attention (training and inference)}: \mbox{DeepSeek-V3.2} uses DeepSeek Sparse Attention (DSA), whose small indexer scores every earlier token for the current query from dot products of small indexer vectors. Attention then runs only on the 2,048 earlier tokens with the highest scores instead of on all earlier tokens.
+        \item \term{Retrieval-augmented generation (RAG, inference)}: an embedding model maps the question to a vector. A vector index then returns the \code{k} documents whose vectors have the largest dot products with the question vector. Finally, the retrieved documents join the prompt.
+    \end{itemize}
+    \item \term{Cost at scale}: scoring all \code{N = 256} experts is cheap. With \code{N} in the hundreds of thousands (the earlier tokens of a long context in DSA) or in the millions to billions (the documents of RAG), scoring every candidate becomes the bottleneck. \defn{Vector search} systems find the top-\code{k} candidates without scoring all \code{N} candidates, which is the subject of Chapter 3.
+\end{itemize}
