@@ -91,6 +91,7 @@ The tokenizer splits text into pieces called \defn{tokens} and maps each piece t
 
 % -----------------------------------------------------------------------------
 \section{Inside a Transformer Block}
+\label{sec:transformer-block}
 
 To keep notation concise, \code{T} below denotes the number of tokens fed into the model per sequence (matching the \code{T-1} input positions of Section~\ref{sec:next-token-prediction}). Between the input lookup and the final output projection, a modern decoder-only LLM (predicting each next token solely from earlier tokens) repeats one identical building block called a \defn{Transformer block} \code{L} times in series (e.g., \code{L = 80} in Qwen2.5-72B and \code{L = 61} in DeepSeek-V3).
 We start with the introduction to the key components of a Transformer block and then provide the complete architecture of a decoder-only LLM in Figure~\ref{fig:transformer-block}.
