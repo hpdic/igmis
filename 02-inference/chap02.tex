@@ -57,7 +57,7 @@ Before prefill, the CPU wraps the question in the chat template of the model (sp
 \end{itemize}
 
 % -----------------------------------------------------------------------------
-\section{Batching Requests}
+\section{Batching for Throughput}
 \label{sec:batching}
 
 \begin{itemize}
@@ -67,17 +67,17 @@ Before prefill, the CPU wraps the question in the chat template of the model (sp
 \end{itemize}
 
 % -----------------------------------------------------------------------------
-\section[Faster Decode]{\todo\ Faster Decode}
+\section{Reducing Per-Token Latency}
 \label{sec:faster-decode}
 
 \begin{itemize}
-    \item \term{Quantization}: decode time is set by the bytes read per step. Parameters stored in 8-bit floating point (FP8) or as 8-bit integers (INT8) take half the bytes of BF16 parameters and nearly halve the step time. Similarly, 4-bit parameters cut the bytes by 4$\times$. The same quantization also applies to the KV cache.
-    \item \term{Speculative decoding}: a cheap draft model proposes the next \code{k} tokens; the large model then checks all \code{k} tokens in one forward pass. The check costs about as much as one decode step, because reading the parameters sets the step time regardless of how many tokens the step processes. The large model keeps the proposed tokens up to the first rejected token and adds its own token at that position. The rule for accepting a proposed token guarantees the same output distribution as ordinary decoding. Each step therefore emits one or more tokens for the cost of about one step.
-    \item \term{Prefill-decode disaggregation}: prefill is compute-bound, whereas decode is memory-bound. On shared GPUs, a long prefill delays the decode steps of every running request and raises TPOT. Disaggregated serving runs prefill and decode on separate GPU pools and transfers the KV cache of each request from a prefill GPU to a decode GPU after prefill.
+    \item \term{Quantization}: a decode step spends most of its time reading the parameters from GPU memory (Section~\ref{sec:decode}), and quantization shortens these reads by storing every parameter in fewer bits. For example, a parameter in 8-bit floating point (FP8) or as an 8-bit integer (INT8) takes half the bytes of a BF16 parameter, which nearly halves the step time. A 4-bit parameter takes only a quarter of the bytes. Fewer bits round each parameter to a coarser value, which can lower the quality of the answers, so the quality of every quantized model must be measured again. The KV cache can be stored in fewer bits in the same way.
+    \item \term{Speculative decoding}: ordinary decode produces only one token per step, because each answer token is known only after the step that produces this token. Speculative decoding guesses the next \code{k} tokens with a much smaller and therefore faster model, called the \defn{draft model}, and checks all \code{k} guesses in one step of the large model. In this step, the large model runs the newest answer token and the \code{k} guesses together, as prefill runs all prompt tokens, and thereby picks its own next token after each of these tokens. With greedy decoding, the large model keeps each guess that equals its own pick at that position, replaces the first wrong guess with its own pick, and discards all later guesses. For example, after \code{Paris} the draft model guesses \code{.} and \code{<eos>}. One step of the large model then runs \code{Paris}, \code{.}, and \code{<eos>} together and picks \code{.} after \code{Paris} and \code{<eos>} after \code{.}. The large model thus keeps both guesses and finishes the answer in one step instead of two (Decode~1 and Decode~2 in Figure~\ref{fig:generation-loop}). This step costs about as much as one ordinary decode step, because reading the parameters, not the arithmetic, sets the step time (Section~\ref{sec:decode}). Every kept token equals the pick of the large model, so the answer stays the same while the number of steps drops. With random sampling, a more elaborate acceptance rule keeps the probabilities of every answer token equal to those of the large model alone.
+    \item \term{Prefill-decode disaggregation}: when prefill and decode share the same GPUs, a new request with a long prompt delays the next decode step of every running request. The prefill of a long prompt is compute-bound and occupies the arithmetic units of the GPUs for a long time (Section~\ref{sec:prefill}), so the TPOT of every running request jumps during that prefill. Disaggregated serving removes these delays by running prefill and decode on separate groups of GPUs. After prefill, a prefill GPU sends the KV cache of the request to a decode GPU, which then produces the answer tokens.
 \end{itemize}
 
 % -----------------------------------------------------------------------------
-\section{Case Study: Serving DeepSeek-V3}
+\section[Case Study: Serving DeepSeek-V3]{\todo\ Case Study: Serving DeepSeek-V3}
 \label{sec:serving-deepseek}
 
 \begin{itemize}
