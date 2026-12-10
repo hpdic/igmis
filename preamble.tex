@@ -15,8 +15,12 @@
 \usepackage{listings}
 \usepackage{titlesec}
 \usepackage{fancyhdr}
-\usepackage[backend=biber, style=numeric, sorting=none, refsection=chapter]{biblatex}
+\usepackage[backend=biber, style=numeric, sorting=none, refsection=chapter, doi=false, url=false, eprint=false, isbn=false]{biblatex}
 \addbibresource{references.bib}
+% Reference titles link to the official paper page; no separate DOI/URL/arXiv lines
+\newbibmacro{string+url}[1]{\iffieldundef{url}{#1}{\href{\thefield{url}}{#1}}}
+\DeclareFieldFormat{title}{\usebibmacro{string+url}{\mkbibemph{#1}}}
+\DeclareFieldFormat[article,inbook,incollection,inproceedings,patent,thesis,unpublished]{title}{\usebibmacro{string+url}{\mkbibquote{#1\isdot}}}
 \usepackage{hyperref}
 
 % Colors
