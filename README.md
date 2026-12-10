@@ -20,9 +20,8 @@ Systems-first lecture notes (in LaTeX) on how modern generative AI models are tr
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **01** | LLM Training Systems | [01-training/chap01.tex](01-training/chap01.tex) | [01-training/lab01.tex](01-training/lab01.tex) | [tiny_train.py](01-training/code/tiny_train.py) | Draft |
 | **02** | LLM Inference Systems | [02-inference/chap02.tex](02-inference/chap02.tex) | Planned | Planned | Planned |
-| **03** | Vector Search Systems | [03-vector-search/chap03.tex](03-vector-search/chap03.tex) | Planned | Planned | Planned |
-| **04** | Parallel GPU Systems | [04-parallel-gpu/chap04.tex](04-parallel-gpu/chap04.tex) | Planned | Planned | Planned |
-| **05** | Distributed GPU Systems | [05-distributed-gpu/chap05.tex](05-distributed-gpu/chap05.tex) | Planned | Planned | Planned |
+| **03** | Information Retrieval Systems | [03-retrieval/chap03.tex](03-retrieval/chap03.tex) | Planned | Planned | Planned |
+| **04** | GPU Architecture and Execution | [04-gpu/chap04.tex](04-gpu/chap04.tex) | Planned | Planned | Planned |
 
 *Lecture notes compile via [igmis.tex](igmis.tex) into [igmis.pdf](igmis.pdf); hands-on lab guides and H100/CPU benchmarks compile via [igmis-labs.tex](igmis-labs.tex) into [igmis-labs.pdf](igmis-labs.pdf).*
 
