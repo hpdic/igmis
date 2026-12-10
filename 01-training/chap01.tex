@@ -173,13 +173,13 @@ Training HBM divides into \defn{static state} (memory fixed by total parameter c
 \subsection{Static State: 16-Byte Rule}
 \label{sec:static-state}
 
-Standard mixed-precision training executes forward and backward matrix multiplications in 16-bit BF16 (2 bytes per number) for speed, while keeping 32-bit floating-point (FP32, 4 bytes per number) copies of the weights and AdamW state (Section~\ref{sec:four-phases}). Keeping an FP32 \defn{master weight} copy is necessary because BF16 retains only 2 to 3 significant decimal digits: adding a tiny AdamW update such as \(0.0001\) to a weight equal to \(1.0\) rounds straight back to \(1.0\) in BF16, erasing learning progress. Before each forward pass, the trainer casts the FP32 master weights down to BF16 for fast Tensor Core execution. Counting all five resident arrays yields 16 bytes per parameter:
+Training needs 16 bytes of GPU memory for each of the \code{P} weights in the matrices of the model, such as \(W_Q\) in attention and \(W_1\) in the FFN, although the forward pass uses each weight in only 2 bytes of BF16. The other 14 bytes hold the gradient of the weight in BF16 (2 bytes) and three numbers that AdamW keeps for the weight in 32-bit floating point (FP32, 4 bytes each): a copy of the weight called the \defn{master weight}, and the two running averages \code{m} and \code{v} (Section~\ref{sec:four-phases}). These 16 bytes per weight do not depend on the batch and form the static state. The weight and its gradient use BF16, because the matrix multiplications of the forward and backward passes run in BF16, the format in which Tensor Cores run fastest (Section~\ref{sec:core-systems}). The master weight uses FP32, because BF16 keeps only 2 to 3 significant decimal digits and loses small updates. For example, adding an AdamW update of \(0.0001\) to a weight of \(1.0\) gives \(1.0001\), which BF16 rounds back to \(1.0\). AdamW therefore applies every update to the master weight, and the trainer rounds the master weight to BF16 again before the next forward pass. The five numbers per weight add up as follows:
 
 \par\vspace{4pt}\noindent\begin{minipage}{\linewidth}
 \small
 \begin{tabularx}{\linewidth}{@{}l l c Y@{}}
 \toprule
-\term{Component} & \term{Precision} & \term{Bytes per Parameter} & \term{Role} \\
+\term{Component} & \term{Precision} & \term{Bytes per Weight} & \term{Role} \\
 \midrule
 Model weights & BF16 & 2 & Forward and backward GEMMs \\
 Gradients & BF16 & 2 & Output of backward pass \\
@@ -187,26 +187,21 @@ Master weights & FP32 & 4 & Accumulates small updates accurately \\
 AdamW 1st moment (\code{m}) & FP32 & 4 & Running mean of gradients \\
 AdamW 2nd moment (\code{v}) & FP32 & 4 & Running mean of squared gradients \\
 \midrule
-\term{Total static floor} & Mixed & \term{16 $\times$ P} & \term{Required even before \code{B = 1}} \\
+\term{Total} & & \term{16} & \term{Same for any batch size} \\
 \bottomrule
 \end{tabularx}
 \end{minipage}\par\vspace{4pt}
 
 \begin{itemize}
-    \item \term{Capacity check on 1$\times$ NVIDIA H100 (94 GB usable HBM on an H100 NVL GPU)}:
-    \begin{itemize}
-        \item \term{7B dense model}: \code{16 $\times$ 7B = 112 GB}, which exceeds 94 GB and triggers \defn{Out-Of-Memory (OOM)} on a single H100 even before allocating activations.
-        \item \term{Qwen2.5-72B}: \code{16 $\times$ 72.7B $\approx$ 1.16 TB} of static state, requiring at least 13 H100 GPUs for static state alone (and at least 16 GPUs in practice to leave room for activations).
-        \item \term{DeepSeek-V3 (671B)}: \code{16 $\times$ 671B $\approx$ 10.7 TB} of static state, requiring more than 120 H100 GPUs for static state alone.
-    \end{itemize}
-    \item \term{Takeaway}: FP32 master weights and AdamW states (\code{m} and \code{v}, totaling 12 bytes per parameter), rather than BF16 model weights (2 bytes per parameter), dominate training HBM.
+    \item \term{Capacity}: the 16-byte rule fixes the memory of a model before training reads any data. For example, a model with 7B weights needs \code{16 $\times$ 7B = 112 GB} of static state, which already exceeds the 80 to 96~GB of memory of one A100, H100, or GH200 GPU, so training this model on one GPU runs out of memory even with a batch of one sequence. Qwen2.5-72B needs \code{16 $\times$ 72.7B $\approx$ 1.16 TB}, the memory of at least 15 GPUs with 80~GB each. DeepSeek-V3 with 671B weights needs about 10.7~TB, the memory of about 135 such GPUs.
+    \item \term{Optimizer state dominates}: of the 16 bytes per weight, the FP32 master weights, \code{m}, and \code{v} take 12 bytes, six times the 2 bytes of the BF16 weights that the matrix multiplications use. The optimizer state, rather than the model itself, therefore sets the number of GPUs that training needs. Inference computes no gradients and takes no optimizer step, so inference keeps only the first row of the table, the 2-byte BF16 weight, and fits the same model on far fewer GPUs (Chapter~2).
 \end{itemize}
 
-\subsection{Dynamic Activations}
+\subsection[Dynamic Activations]{\todo\ Dynamic Activations}
 
 \begin{itemize}
-    \item Section~\ref{sec:four-phases} showed that computing weight gradients \(A^{\mathsf{T}} G\) during backpropagation requires keeping each layer's forward input activations \(A\) in HBM until backpropagation sweeps back through that layer (e.g., inputs to linear projections, RMSNorm, and nonlinearities).
-    \item Activation memory scales roughly with \code{B $\times$ T $\times$ L $\times$ D} and grows rapidly on long sequences (e.g., \code{T = 32,768} to \code{131,072}). For example, in Qwen2.5-72B (\code{L = 80}, \code{D = 8,192}) at \code{B = 1} and \code{T = 8,192}, saving even one \shape{[B, T, D]} tensor per layer in BF16 consumes \code{80 $\times$ 8,192 $\times$ 8,192 $\times$ 2 bytes $\approx$ 10.7 GB}; saving roughly ten intermediate tensors per layer pushes activation memory past 100 GB.
+    \item \term{Why activations stay in memory}: the weight gradient of a linear layer \(Z = A W\) is \(A^{\mathsf{T}} G\), which needs the layer input \(A\) from the forward pass (Section~\ref{sec:four-phases}). The forward pass therefore keeps the input of every linear layer, as well as the inputs of RMSNorm and of the nonlinear functions, until the backward pass reaches that layer and uses these inputs. The kept inputs are the dynamic activations.
+    \item \term{Size}: a kept activation holds one vector of \code{D} numbers for every token, so its size grows with the \code{B $\times$ T} tokens of a batch of \code{B} sequences of \code{T} tokens each. Over \code{L} layers, activation memory therefore grows with \code{B $\times$ T $\times$ L $\times$ D}. For example, Qwen2.5-72B has \code{L = 80} layers and vectors of \code{D = 8,192} numbers. With one sequence of \code{T = 8,192} tokens, keeping a single activation per layer in BF16 takes \code{80 $\times$ 8,192 $\times$ 8,192 $\times$ 2 bytes $\approx$ 10.7 GB}. A Transformer block keeps about ten such activations, which exceeds 100~GB, and sequences of 32K to 128K tokens multiply this amount by 4 to 16.
     \item \term{Two standard memory-saving techniques in every production LLM trainer}:
     \begin{itemize}
         \item \term{FlashAttention}: naive Attention writes the full \shape{[B, H, T, T]} dot-product score matrix to HBM, consuming quadratic \(O(T^2)\) memory and causing slow HBM round-trips (at \code{B = 1}, \code{H = 64}, and \code{T = 32,768} in BF16, one layer's score matrix alone takes \code{64 $\times$ 32,768$^2$ $\times$ 2 bytes = 137 GB}). \defn{FlashAttention} splits \code{Q}, \code{K}, and \code{V} into small tiles that fit inside on-chip \defn{Static Random-Access Memory (SRAM)} (a tiny, ultra-fast scratchpad built directly into the GPU compute chip, about 20 MB per H100), computes exact softmax and value sums incrementally tile by tile inside one fused GPU kernel, and writes only the \shape{[B, H, T, d\_h]} output back to HBM. Avoiding the \shape{[T, T]} matrix in HBM lowers attention memory from quadratic \(O(T^2)\) to linear \(O(T)\) and yields a 2$\times$ to 4$\times$ speedup.
