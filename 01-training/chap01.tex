@@ -197,16 +197,38 @@ AdamW 2nd moment (\code{v}) & FP32 & 4 & Running mean of squared gradients \\
     \item \term{Optimizer state dominates}: of the 16 bytes per weight, the FP32 master weights, \code{m}, and \code{v} take 12 bytes, six times the 2 bytes of the BF16 weights that the matrix multiplications use. The optimizer state, rather than the model itself, therefore sets the number of GPUs that training needs. Inference computes no gradients and takes no optimizer step, so inference keeps only the first row of the table, the 2-byte BF16 weight, and fits the same model on far fewer GPUs (Chapter~2).
 \end{itemize}
 
-\subsection[Dynamic Activations]{\todo\ Dynamic Activations}
+\subsection{Dynamic Activations}
+
+The activation memory of a batch equals the number of tokens in the batch, multiplied by the number of blocks, by the count of numbers that one block saves for each token, and by the 2 bytes that BF16 uses for each number. In Qwen2.5-72B, a token vector has 8,192 numbers, and every vector that a block saves has this width except the keys, the values, the softmax probabilities of attention, and three vectors inside the FFN. Every 8 of the 64 attention heads share one set of keys and values, which leaves the keys and the values of a token with only \code{8,192 / 8 = 1,024} numbers each. Attention also saves the softmax probabilities for the backward pass. In each of the 64 heads, standard attention stores one probability for every pair of tokens, so each token of a sequence of 8,192 tokens saves \code{64 heads $\times$ 8,192 probabilities = 524,288} numbers. Inside the FFN, \(W_1\) and \(W_2\) widen each token vector to 29,568 numbers, and \(W_3\) narrows the vector back to 8,192 numbers (Section~\ref{sec:ffn-moe}). Among the vectors of width 8,192, the output of the first RMSNorm feeds \(W_Q\), \(W_K\), and \(W_V\), and the block saves this output once for all three matrices. Likewise, \(W_1\) and \(W_2\) share one saved copy of the output of the second RMSNorm. One Qwen2.5-72B block therefore saves the following vectors for each token of a sequence of 8,192 tokens:
+
+\par\vspace{4pt}\noindent\begin{minipage}{\linewidth}
+\small
+\begin{tabularx}{\linewidth}{@{}l Y r@{}}
+\toprule
+\term{Operation} & \term{Saved Vector} & \term{Numbers per Token} \\
+\midrule
+RMSNorm & Block input \code{x} & 8,192 \\
+\(W_Q\), \(W_K\), \(W_V\) & RMSNorm output, one copy for all three & 8,192 \\
+Attention & Queries, keys, and values & 8,192 + 2 $\times$ 1,024 \\
+Attention & Softmax probabilities & 64 $\times$ 8,192 \\
+\(W_O\) & Attention output & 8,192 \\
+RMSNorm & Attention sub-block output \code{h} & 8,192 \\
+\(W_1\), \(W_2\) & RMSNorm output, one copy for both & 8,192 \\
+SiLU and elementwise product & Outputs of \(W_1\) and \(W_2\) & 2 $\times$ 29,568 \\
+\(W_3\) & Elementwise product & 29,568 \\
+\midrule
+\multicolumn{3}{@{}l@{}}{\term{Total: 6 $\times$ 8,192 + 2 $\times$ 1,024 + 64 $\times$ 8,192 + 3 $\times$ 29,568 = 664,192}} \\
+\bottomrule
+\end{tabularx}
+\end{minipage}\par\vspace{4pt}
+
+For one sequence of 8,192 tokens through the 80 blocks, activation memory is then \code{8,192 tokens $\times$ 80 blocks $\times$ 664,192 numbers $\times$ 2 bytes $\approx$ 871 GB}.
+
+Two techniques reduce activation memory, and both recompute values in the backward pass instead of saving those values in the forward pass.
 
 \begin{itemize}
-    \item \term{Why activations stay in memory}: the weight gradient of a linear layer \(Z = A W\) is \(A^{\mathsf{T}} G\), which needs the layer input \(A\) from the forward pass (Section~\ref{sec:four-phases}). The forward pass therefore keeps the input of every linear layer, as well as the inputs of RMSNorm and of the nonlinear functions, until the backward pass reaches that layer and uses these inputs. The kept inputs are the dynamic activations.
-    \item \term{Size}: a kept activation holds one vector of \code{D} numbers for every token, so its size grows with the \code{B $\times$ T} tokens of a batch of \code{B} sequences of \code{T} tokens each. Over \code{L} layers, activation memory therefore grows with \code{B $\times$ T $\times$ L $\times$ D}. For example, Qwen2.5-72B has \code{L = 80} layers and vectors of \code{D = 8,192} numbers. With one sequence of \code{T = 8,192} tokens, keeping a single activation per layer in BF16 takes \code{80 $\times$ 8,192 $\times$ 8,192 $\times$ 2 bytes $\approx$ 10.7 GB}. A Transformer block keeps about ten such activations, which exceeds 100~GB, and sequences of 32K to 128K tokens multiply this amount by 4 to 16.
-    \item \term{Two standard memory-saving techniques in every production LLM trainer}:
-    \begin{itemize}
-        \item \term{FlashAttention}: naive Attention writes the full \shape{[B, H, T, T]} dot-product score matrix to HBM, consuming quadratic \(O(T^2)\) memory and causing slow HBM round-trips (at \code{B = 1}, \code{H = 64}, and \code{T = 32,768} in BF16, one layer's score matrix alone takes \code{64 $\times$ 32,768$^2$ $\times$ 2 bytes = 137 GB}). \defn{FlashAttention} splits \code{Q}, \code{K}, and \code{V} into small tiles that fit inside on-chip \defn{Static Random-Access Memory (SRAM)} (a tiny, ultra-fast scratchpad built directly into the GPU compute chip, about 20 MB per H100), computes exact softmax and value sums incrementally tile by tile inside one fused GPU kernel, and writes only the \shape{[B, H, T, d\_h]} output back to HBM. Avoiding the \shape{[T, T]} matrix in HBM lowers attention memory from quadratic \(O(T^2)\) to linear \(O(T)\) and yields a 2$\times$ to 4$\times$ speedup.
-        \item \term{Activation checkpointing}: \defn{activation checkpointing} discards all intermediate tensors computed inside each Transformer block during the forward pass and saves only the single input tensor \code{x} at the start of each block. During backpropagation, right before computing gradients for each block \(l \in \{1, \dots, L\}\), the trainer reruns block \(l\)'s forward pass from the saved input \code{x} to regenerate block \(l\)'s internal activations, computes gradients, and frees those activations immediately. Because normal forward plus backward costs \(1 + 2 = 3\) units of compute (Section~\ref{sec:four-phases}), adding one recomputed forward pass raises compute to \(4\) units (about 33\% extra compute) in exchange for 5$\times$ to 10$\times$ lower activation HBM.
-    \end{itemize}
+    \item \todo\ \term{FlashAttention}: the softmax probabilities take 524,288 of the 664,192 numbers per token in the table, and this count grows in proportion to the length of the sequence. \defn{FlashAttention} computes the probabilities in the small and fast memory on the GPU chip, which is called \defn{Static Random-Access Memory (SRAM)}, and never writes the probabilities to GPU memory. Because SRAM is small, FlashAttention loads the queries, keys, and values from GPU memory into SRAM in tiles of a few tokens each. FlashAttention multiplies the probabilities of each tile by the values while the probabilities are still in SRAM and then discards those probabilities. Only the attention output goes back to GPU memory. Softmax needs a sum over all tokens before any probability is final (Section~\ref{sec:four-phases}), so FlashAttention keeps a running sum for each token and head and rescales the attention output computed so far whenever a new tile adds to the sum. In the backward pass, FlashAttention recomputes the probabilities tile by tile from the saved queries and keys. The block then saves \code{664,192 - 524,288 = 139,904} numbers per token, and one sequence of 8,192 tokens through the 80 blocks saves \code{8,192 tokens $\times$ 80 blocks $\times$ 139,904 numbers $\times$ 2 bytes $\approx$ 183 GB} instead of 871~GB. Attention also runs faster, because the probabilities no longer travel to GPU memory and back.
+    \item \term{Activation checkpointing}: \defn{activation checkpointing} saves only the input \code{x} of every block in the forward pass and discards the other saved vectors of the block. In the backward pass, the trainer reruns the forward pass of each block from the saved input of that block just before computing the gradients of the block, and frees the regenerated vectors once those gradients are done. Only one block at a time therefore holds the full set of saved vectors. With FlashAttention and the sequence of 8,192 tokens, the saved inputs take \code{8,192 tokens $\times$ 80 blocks $\times$ 8,192 numbers $\times$ 2 bytes $\approx$ 10.7 GB}, and the regenerated vectors of one block take \code{8,192 tokens $\times$ 139,904 numbers $\times$ 2 bytes $\approx$ 2.3 GB}, which brings activation memory from 183~GB down to about 13~GB. The rerun adds one forward pass to the \code{1 + 2 = 3} units of compute of the forward and backward passes (Section~\ref{sec:four-phases}), which raises the compute of a training step by one third.
 \end{itemize}
 
 % -----------------------------------------------------------------------------
