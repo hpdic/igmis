@@ -31,9 +31,12 @@ The tokenizer splits text into pieces called \defn{tokens} and maps each piece t
 \begin{itemize}
     \item The training loop forms two arrays of shape \mbox{\shape{[B, T-1]}} from overlapping slices of the token batch \code{tokens}. The input \mbox{\code{x = tokens[:, :-1]}} takes the first \code{T-1} token IDs of each row. The target \mbox{\code{y = tokens[:, 1:]}} takes the last \code{T-1} token IDs of each row.
     \item One forward pass computes next-token scores for all \code{B} sequences and all \code{T-1} input positions in parallel, yielding \code{B * (T-1)} predictions. Within that pass, attention combines information from tokens in the same sequence at each input position. A \defn{causal mask} excludes later tokens from each position's attention calculation. Thus, at input position \code{t}, the model uses only tokens at positions \code{0} through \code{t} to predict the token at position \code{t+1}.
-    \item For example, consider a batch containing one sequence of four token IDs, written as \code{[A, B, C, D]}. Slicing the batch gives \code{x = [[A, B, C]]} and \code{y = [[B, C, D]]}, each with shape \shape{[1, 3]} because there is one sequence and three prediction positions. The model reads \code{x} in one forward pass and computes the three predictions in parallel. The second row of the table pairs the visible prefix \code{[A, B]} at position \code{1} with the target token \code{C} from \code{y}.
-    \par\nobreak\smallskip\noindent
-    {\small
+    \item For example, consider a batch containing one sequence of four token IDs, written as \code{[A, B, C, D]}. Slicing the batch gives \code{x = [[A, B, C]]} and \code{y = [[B, C, D]]}, each with shape \shape{[1, 3]} because there is one sequence and three prediction positions. The model reads \code{x} in one forward pass and computes the three predictions in parallel. The second row of Table~\ref{tab:next-token} pairs the visible prefix \code{[A, B]} at position \code{1} with the target token \code{C} from \code{y}.
+    \begin{table}[!htb]
+    \centering
+    \small
+    \caption{Input positions, visible prefixes, and target tokens for the sequence \code{[A, B, C, D]}.}
+    \label{tab:next-token}
     \begin{tabular}{@{}lll@{}}
     \toprule
     \term{Input position} & \term{Visible prefix} & \term{Target token} \\
@@ -42,7 +45,8 @@ The tokenizer splits text into pieces called \defn{tokens} and maps each piece t
     1 (\code{B}) & \code{[A, B]} & \code{C} \\
     2 (\code{C}) & \code{[A, B, C]} & \code{D} \\
     \bottomrule
-    \end{tabular}\par}
+    \end{tabular}
+    \end{table}
 \end{itemize}
 
 \subsection{Four Phases of One Training Step}
@@ -173,10 +177,13 @@ Training HBM divides into \defn{static state} (memory fixed by total parameter c
 \subsection{Static State: 16-Byte Rule}
 \label{sec:static-state}
 
-Training needs 16 bytes of GPU memory for each of the \code{P} weights in the matrices of the model, such as \(W_Q\) in attention and \(W_1\) in the FFN, although the forward pass uses each weight in only 2 bytes of BF16. The other 14 bytes hold the gradient of the weight in BF16 (2 bytes) and three numbers that AdamW keeps for the weight in 32-bit floating point (FP32, 4 bytes each): a copy of the weight called the \defn{master weight}, and the two running averages \code{m} and \code{v} (Section~\ref{sec:four-phases}). These 16 bytes per weight do not depend on the batch and form the static state. The weight and its gradient use BF16, because the matrix multiplications of the forward and backward passes run in BF16, the format in which Tensor Cores run fastest (Section~\ref{sec:core-systems}). The master weight uses FP32, because BF16 keeps only 2 to 3 significant decimal digits and loses small updates. For example, adding an AdamW update of \(0.0001\) to a weight of \(1.0\) gives \(1.0001\), which BF16 rounds back to \(1.0\). AdamW therefore applies every update to the master weight, and the trainer rounds the master weight to BF16 again before the next forward pass. The five numbers per weight add up as follows:
+Training needs 16 bytes of GPU memory for each of the \code{P} weights in the matrices of the model, such as \(W_Q\) in attention and \(W_1\) in the FFN, although the forward pass uses each weight in only 2 bytes of BF16. The other 14 bytes hold the gradient of the weight in BF16 (2 bytes) and three numbers that AdamW keeps for the weight in 32-bit floating point (FP32, 4 bytes each): a copy of the weight called the \defn{master weight}, and the two running averages \code{m} and \code{v} (Section~\ref{sec:four-phases}). These 16 bytes per weight do not depend on the batch and form the static state. The weight and its gradient use BF16, because the matrix multiplications of the forward and backward passes run in BF16, the format in which Tensor Cores run fastest (Section~\ref{sec:core-systems}). The master weight uses FP32, because BF16 keeps only 2 to 3 significant decimal digits and loses small updates. For example, adding an AdamW update of \(0.0001\) to a weight of \(1.0\) gives \(1.0001\), which BF16 rounds back to \(1.0\). AdamW therefore applies every update to the master weight, and the trainer rounds the master weight to BF16 again before the next forward pass. Table~\ref{tab:static-state} lists the five numbers per weight.
 
-\par\vspace{4pt}\noindent\begin{minipage}{\linewidth}
+\begin{table}[!htb]
+\centering
 \small
+\caption{Static state per weight in BF16 training with AdamW.}
+\label{tab:static-state}
 \begin{tabularx}{\linewidth}{@{}l l c Y@{}}
 \toprule
 \term{Component} & \term{Precision} & \term{Bytes per Weight} & \term{Role} \\
@@ -190,19 +197,22 @@ AdamW 2nd moment (\code{v}) & FP32 & 4 & Running mean of squared gradients \\
 \term{Total} & & \term{16} & \term{Same for any batch size} \\
 \bottomrule
 \end{tabularx}
-\end{minipage}\par\vspace{4pt}
+\end{table}
 
 \begin{itemize}
     \item \term{Capacity}: the 16-byte rule fixes the memory of a model before training reads any data. For example, a model with 7B weights needs \code{16 $\times$ 7B = 112 GB} of static state, which already exceeds the 80 to 96~GB of memory of one A100, H100, or GH200 GPU, so training this model on one GPU runs out of memory even with a batch of one sequence. Qwen2.5-72B needs \code{16 $\times$ 72.7B $\approx$ 1.16 TB}, the memory of at least 15 GPUs with 80~GB each. DeepSeek-V3 with 671B weights needs about 10.7~TB, the memory of about 135 such GPUs.
-    \item \term{Optimizer state dominates}: of the 16 bytes per weight, the FP32 master weights, \code{m}, and \code{v} take 12 bytes, six times the 2 bytes of the BF16 weights that the matrix multiplications use. The optimizer state, rather than the model itself, therefore sets the number of GPUs that training needs. Inference computes no gradients and takes no optimizer step, so inference keeps only the first row of the table, the 2-byte BF16 weight, and fits the same model on far fewer GPUs (Chapter~2).
+    \item \term{Optimizer state dominates}: of the 16 bytes per weight, the FP32 master weights, \code{m}, and \code{v} take 12 bytes, six times the 2 bytes of the BF16 weights that the matrix multiplications use. The optimizer state, rather than the model itself, therefore sets the number of GPUs that training needs. Inference computes no gradients and takes no optimizer step, so inference keeps only the first row of Table~\ref{tab:static-state}, the 2-byte BF16 weight, and fits the same model on far fewer GPUs (Chapter~2).
 \end{itemize}
 
 \subsection{Dynamic Activations}
 
-The activation memory of a batch equals the number of tokens in the batch, multiplied by the number of blocks, by the count of numbers that one block saves for each token, and by the 2 bytes that BF16 uses for each number. In Qwen2.5-72B, a token vector has 8,192 numbers, and every vector that a block saves has this width except the keys, the values, the softmax probabilities of attention, and three vectors inside the FFN. Every 8 of the 64 attention heads share one set of keys and values, which leaves the keys and the values of a token with only \code{8,192 / 8 = 1,024} numbers each. Attention also saves the softmax probabilities for the backward pass. In each of the 64 heads, standard attention stores one probability for every pair of tokens, so each token of a sequence of 8,192 tokens saves \code{64 heads $\times$ 8,192 probabilities = 524,288} numbers. Inside the FFN, \(W_1\) and \(W_2\) widen each token vector to 29,568 numbers, and \(W_3\) narrows the vector back to 8,192 numbers (Section~\ref{sec:ffn-moe}). Among the vectors of width 8,192, the output of the first RMSNorm feeds \(W_Q\), \(W_K\), and \(W_V\), and the block saves this output once for all three matrices. Likewise, \(W_1\) and \(W_2\) share one saved copy of the output of the second RMSNorm. One Qwen2.5-72B block therefore saves the following vectors for each token of a sequence of 8,192 tokens:
+The activation memory of a batch equals the number of tokens in the batch, multiplied by the number of blocks, by the count of numbers that one block saves for each token, and by the 2 bytes that BF16 uses for each number. In Qwen2.5-72B, a token vector has 8,192 numbers, and every vector that a block saves has this width except the keys, the values, the softmax probabilities of attention, and three vectors inside the FFN. Every 8 of the 64 attention heads share one set of keys and values, which leaves the keys and the values of a token with only \code{8,192 / 8 = 1,024} numbers each. Attention also saves the softmax probabilities for the backward pass. In each of the 64 heads, standard attention stores one probability for every pair of tokens, so each token of a sequence of 8,192 tokens saves \code{64 heads $\times$ 8,192 probabilities = 524,288} numbers. Inside the FFN, \(W_1\) and \(W_2\) widen each token vector to 29,568 numbers, and \(W_3\) narrows the vector back to 8,192 numbers (Section~\ref{sec:ffn-moe}). Among the vectors of width 8,192, the output of the first RMSNorm feeds \(W_Q\), \(W_K\), and \(W_V\), and the block saves this output once for all three matrices. Likewise, \(W_1\) and \(W_2\) share one saved copy of the output of the second RMSNorm. One Qwen2.5-72B block therefore saves, for each token of a sequence of 8,192 tokens, the vectors listed in Table~\ref{tab:saved-vectors}.
 
-\par\vspace{4pt}\noindent\begin{minipage}{\linewidth}
+\begin{table}[!htb]
+\centering
 \small
+\caption{Vectors saved per token by one Qwen2.5-72B block with standard attention.}
+\label{tab:saved-vectors}
 \begin{tabularx}{\linewidth}{@{}l Y r@{}}
 \toprule
 \term{Operation} & \term{Saved Vector} & \term{Numbers per Token} \\
@@ -220,26 +230,29 @@ SiLU and elementwise product & Outputs of \(W_1\) and \(W_2\) & 2 $\times$ 29,56
 \multicolumn{3}{@{}l@{}}{\term{Total: 6 $\times$ 8,192 + 2 $\times$ 1,024 + 64 $\times$ 8,192 + 3 $\times$ 29,568 = 664,192}} \\
 \bottomrule
 \end{tabularx}
-\end{minipage}\par\vspace{4pt}
+\end{table}
 
 For one sequence of 8,192 tokens through the 80 blocks, activation memory is then \code{8,192 tokens $\times$ 80 blocks $\times$ 664,192 numbers $\times$ 2 bytes $\approx$ 871 GB}.
 
 Two techniques reduce activation memory, and both recompute values in the backward pass instead of saving those values in the forward pass.
 
 \begin{itemize}
-    \item \term{FlashAttention}: \defn{FlashAttention} computes the same output as standard attention without storing the softmax probabilities. Standard attention first computes the probabilities of every token in the sequence with step (c) of Section~\ref{sec:attention} and stores the probabilities in HBM until step (d) weights the value vectors, and the backward pass later reads the same stored probabilities again. Each probability of token \(t\) is an exponential divided by the sum of the exponentials over token \(t\) and every earlier token (Section~\ref{sec:attention}), so the probabilities of token \(t\) share one denominator, and the division by the shared denominator can be postponed to the end. FlashAttention therefore reads the keys and values of token \(t\) and the earlier tokens a few tokens at a time, so the exponentials of only a few tokens exist at any moment and never need to be stored in HBM. A single token at a time would also work, but FlashAttention reads a few tokens and handles the queries of a few tokens together, so each step is a small matrix multiplication that keeps the Tensor Cores busy instead of the memory-bound matrix-vector product of Section~\ref{sec:core-systems}. In the backward pass, FlashAttention recomputes the probabilities from the saved queries and keys. Each block then stores \code{664,192 - 524,288 = 139,904} numbers per token instead of 664,192, and activation memory for the sequence of 8,192 tokens drops from 871~GB to \code{8,192 tokens $\times$ 80 blocks $\times$ 139,904 numbers $\times$ 2 bytes $\approx$ 183 GB}.
-    \item \todo\ \term{Activation checkpointing}: \defn{activation checkpointing} saves only the input \code{x} of every block in the forward pass and discards the other saved vectors of the block. In the backward pass, the trainer reruns the forward pass of each block from the saved input of that block just before computing the gradients of the block, and frees the regenerated vectors once those gradients are done. Only one block at a time therefore holds the full set of saved vectors. With FlashAttention and the sequence of 8,192 tokens, the saved inputs take \code{8,192 tokens $\times$ 80 blocks $\times$ 8,192 numbers $\times$ 2 bytes $\approx$ 10.7 GB}, and the regenerated vectors of one block take \code{8,192 tokens $\times$ 139,904 numbers $\times$ 2 bytes $\approx$ 2.3 GB}, which brings activation memory from 183~GB down to about 13~GB. The rerun adds one forward pass to the \code{1 + 2 = 3} units of compute of the forward and backward passes (Section~\ref{sec:four-phases}), which raises the compute of a training step by one third.
+    \item \term{FlashAttention}: \defn{FlashAttention} computes the same output as standard attention without storing the softmax probabilities. Standard attention first computes the probabilities of every token in the sequence with step (c) of Section~\ref{sec:attention} and stores the probabilities in HBM until step (d) weights the value vectors, and the backward pass later reads the same stored probabilities again. Each probability of token \(t\) is an exponential divided by the sum of the exponentials over token \(t\) and every earlier token (Section~\ref{sec:attention}), so the probabilities of token \(t\) share one denominator, and the division by the shared denominator can be postponed to the end. FlashAttention therefore reads the keys and values of token \(t\) and the earlier tokens a few tokens at a time, so the exponentials of only a few tokens exist at any moment and never need to be stored in HBM. A single token at a time would also work, but FlashAttention reads a few tokens and handles the queries of a few tokens together, so each step is a small matrix multiplication that keeps the Tensor Cores busy instead of the memory-bound matrix-vector product of Section~\ref{sec:core-systems}. In the backward pass, FlashAttention recomputes the probabilities by multiplying the saved queries by the saved keys again, as in step (b) of Section~\ref{sec:attention}. Each block then stores \code{664,192 - 524,288 = 139,904} numbers per token instead of 664,192, and activation memory for the sequence of 8,192 tokens drops from 871~GB to \code{8,192 tokens $\times$ 80 blocks $\times$ 139,904 numbers $\times$ 2 bytes $\approx$ 183 GB}. In exchange, the recomputation adds a seventh matrix multiplication to the six that attention runs per training step (two in the forward pass and four in the backward pass), so FlashAttention trades one sixth more compute in attention alone, not in the whole training step, for \code{871 / 183 $\approx$ 4.8} times less activation memory.
+    \item \term{Activation checkpointing}: \defn{activation checkpointing} saves only the block input \code{x} of every block in the forward pass, so each block saves 8,192 numbers per token instead of the 139,904 numbers per token of FlashAttention. In the backward pass, just before computing the gradients of a block, the trainer reruns the forward pass of the block from the saved block input \code{x} and frees the regenerated vectors once the gradients of the block are done. Only one block at a time therefore holds the full 139,904 numbers per token. With FlashAttention and the sequence of 8,192 tokens, the saved block inputs take \code{8,192 tokens $\times$ 80 blocks $\times$ 8,192 numbers $\times$ 2 bytes $\approx$ 10.7 GB}, and the regenerated vectors of one block take \code{8,192 tokens $\times$ 139,904 numbers $\times$ 2 bytes $\approx$ 2.3 GB}, so activation memory drops from 183~GB to about 13~GB. The backward pass costs about twice the compute of the forward pass, because for every matrix multiplication of the forward pass, the backward pass runs two of the same size, one for the gradient of the weight matrix and one for the gradient passed back to the previous layer (Section~\ref{sec:four-phases}). The rerun adds one more forward pass, so the compute of a training step grows from \code{1 + 2 = 3} to \code{1 + 2 + 1 = 4} forward passes. Activation checkpointing therefore trades \code{4 / 3 $\approx$ 1.33} times the compute for \code{183 / 13 $\approx$ 14} times less activation memory.
 \end{itemize}
 
 % -----------------------------------------------------------------------------
-\section{Mixed Precision: BF16 and FP8}
+\section[Mixed Precision: BF16 and FP8]{\todo\ Mixed Precision: BF16 and FP8}
 
 \subsection{Floating-Point Formats and NVIDIA H100 Throughput}
 
-Every floating-point number divides its bits into one \defn{sign bit} (positive or negative), \defn{exponent bits} (controlling numeric range before overflowing to infinity or underflowing to zero), and \defn{mantissa bits} (controlling significant digits of precision). In neural-network training, avoiding overflow and underflow (exponent range) matters far more than 7-digit decimal precision (mantissa bits), because gradients already carry statistical noise across batches. Shorter formats shrink HBM traffic and pack more operations per cycle into Tensor Cores, measured in TFLOPS:
+Every floating-point number divides its bits into one \defn{sign bit} (positive or negative), \defn{exponent bits} (controlling numeric range before overflowing to infinity or underflowing to zero), and \defn{mantissa bits} (controlling significant digits of precision). In neural-network training, avoiding overflow and underflow (exponent range) matters far more than 7-digit decimal precision (mantissa bits), because gradients already carry statistical noise across batches. Shorter formats shrink HBM traffic and pack more operations per cycle into Tensor Cores, measured in TFLOPS (Table~\ref{tab:fp-formats}).
 
-\par\vspace{4pt}\noindent\begin{minipage}{\linewidth}
+\begin{table}[!htb]
+\centering
 \small
+\caption{Floating-point formats and peak dense throughput on an NVIDIA H100 SXM GPU.}
+\label{tab:fp-formats}
 \begin{tabularx}{\linewidth}{@{}l c c Y@{}}
 \toprule
 \term{Format} & \term{Bits (Sign, Exp, Mantissa)} & \term{H100 Peak} & \term{Range and Training Behavior} \\
@@ -250,7 +263,7 @@ Every floating-point number divides its bits into one \defn{sign bit} (positive 
 \code{FP8 (E4M3)} & 8 (1, 4, 3) & 1,979 TFLOPS & Max finite value \(448\); 30$\times$ compute, one quarter HBM traffic \\
 \bottomrule
 \end{tabularx}
-\end{minipage}\par\vspace{4pt}
+\end{table}
 
 \subsection{Standard BF16 Recipe (e.g., Qwen2.5)}
 
@@ -293,7 +306,7 @@ Section 1.3 established that frontier LLMs require terabytes of training HBM, fa
 
 \subsection{Partitioning Strategies}
 
-Every distributed training layout combines one or more of five parallelism axes, summarized below and matched to physical hardware links in the following table:
+Every distributed training layout combines one or more of five parallelism axes, summarized below and matched to physical hardware links in Table~\ref{tab:parallelism}.
 
 \begin{itemize}
     \item \term{Data Parallelism (DP)}: replicates all \code{16P} bytes of static state on each of \code{N\_dp} GPUs, splits the batch of \code{B} sequences evenly across the \code{N\_dp} GPUs, runs forward and backward independently on each GPU's slice, and executes one \code{AllReduce} to average gradients before every GPU applies the identical AdamW update. DP scales training throughput linearly yet does not reduce per-GPU static HBM (cannot fix OOM).
@@ -303,8 +316,11 @@ Every distributed training layout combines one or more of five parallelism axes,
     \item \term{Expert Parallelism (EP)}: places distinct MoE experts on different GPUs. After the router selects each token's experts, one \code{All-to-All} (\defn{dispatch}) sends each token vector to the GPU holding the selected expert, and a second \code{All-to-All} (\defn{combine}) returns each processed token vector to the originating GPU. If routing sends disproportionately many tokens to one overloaded expert, that GPU finishes late and forces all peer GPUs to wait (a \defn{straggler GPU}).
 \end{itemize}
 
-\par\vspace{4pt}\noindent\begin{minipage}{\linewidth}
+\begin{table}[!htb]
+\centering
 \small
+\caption{Partitioned state, communication, and bottleneck of the five parallelism axes.}
+\label{tab:parallelism}
 \begin{tabularx}{\linewidth}{@{}l Y Y Y@{}}
 \toprule
 \term{Axis} & \term{Partitioned State} & \term{Communication and Link} & \term{Primary Bottleneck} \\
@@ -316,7 +332,7 @@ Every distributed training layout combines one or more of five parallelism axes,
 \term{EP} & Distinct MoE experts across GPUs & 2$\times$ \code{All-to-All} per MoE layer (dispatch and combine) & Cross-node bandwidth and straggler GPUs under uneven routing \\
 \bottomrule
 \end{tabularx}
-\end{minipage}\par\vspace{4pt}
+\end{table}
 
 \subsection{Interconnect Matching and Context Parallelism}
 
