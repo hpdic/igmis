@@ -1,41 +1,121 @@
 \chapter{Information Retrieval Systems}
 
-\section[Retrieval as Top-k Search]{\todo\ Retrieval as Top-k Search}
+\section[Top-k Retrieval and Evaluation]{\todo\ Top-k Retrieval and Evaluation}
 \label{sec:retrieval-topk}
+
+\begin{itemize}
+    \item \term{Goals}:
+    \begin{enumerate}
+        \item Formulate retrieval as top-k search: score every document against a query and return the k documents with the highest scores.
+        \item Explain how the Text Retrieval Conference (TREC) builds benchmarks: for each query, people label only the documents that the participating systems rank near the top.
+        \item Compute precision@k, recall@k, and mean reciprocal rank (MRR) for a ranked list.
+        \item Compute normalized discounted cumulative gain (nDCG) for graded relevance labels.
+    \end{enumerate}
+\end{itemize}
 
 {\color{igmis-muted}\emph{Content forthcoming.}}
 
 \section{Inverted Index and BM25}
 \label{sec:inverted-index}
 
+\begin{itemize}
+    \item \term{Goals}:
+    \begin{enumerate}
+        \item Build an inverted index that maps every term to the list of documents containing the term.
+        \item Compress the document lists of an inverted index with gap encoding and variable-byte codes.
+        \item Score documents with term frequency--inverse document frequency (TF-IDF) and with BM25.
+        \item Find the top-k documents of a query without scoring every document, using dynamic pruning such as Weak AND (WAND).
+    \end{enumerate}
+\end{itemize}
+
 {\color{igmis-muted}\emph{Content forthcoming.}}
 
 \section{Dense Retrieval}
 \label{sec:dense-retrieval}
+
+\begin{itemize}
+    \item \term{Goals}:
+    \begin{enumerate}
+        \item Explain how dense retrieval turns every query and every document into a vector of d numbers with an embedding model and scores relevance by the inner product of the two vectors.
+        \item Estimate the cost of dense retrieval: computing the vector of every document once offline, storing one vector of d numbers per document, and computing the vector of each query at search time.
+        \item Compare dense retrieval with BM25 and combine both in hybrid retrieval.
+        \item Re-rank the top candidates with a model that reads the query and each candidate document together, and compare the cost of re-ranking with the cost of comparing precomputed vectors.
+    \end{enumerate}
+\end{itemize}
 
 {\color{igmis-muted}\emph{Content forthcoming.}}
 
 \section{Exact Search on GPUs}
 \label{sec:exact-search}
 
+\begin{itemize}
+    \item \term{Goals}:
+    \begin{enumerate}
+        \item Express exact k-nearest-neighbor (kNN) search over N vectors as a matrix multiplication followed by top-k selection.
+        \item Estimate the compute and memory traffic of exact kNN search with the Roofline model of Section~\ref{sec:core-systems}.
+        \item Explain how a GPU selects the top k of millions of scores in parallel.
+        \item Scale exact kNN search by batching queries and by splitting the vectors across GPUs and merging the per-GPU results.
+    \end{enumerate}
+\end{itemize}
+
 {\color{igmis-muted}\emph{Content forthcoming.}}
 
 \section{Approximate Nearest Neighbor Search}
 \label{sec:ann}
+
+\begin{itemize}
+    \item \term{Goals}:
+    \begin{enumerate}
+        \item Search an inverted file (IVF) index: group the vectors into clusters with k-means, scan only the clusters nearest to the query, and explain why IVF uses k-means rather than Density-Based Spatial Clustering of Applications with Noise (DBSCAN).
+        \item Search a proximity graph such as Hierarchical Navigable Small World (HNSW) by greedy routing.
+        \item Compress vectors with product quantization (PQ) and compute approximate distances from lookup tables.
+        \item Measure the trade-off between recall@k and queries per second of an approximate nearest neighbor (ANN) index, with exact kNN as the reference.
+    \end{enumerate}
+\end{itemize}
 
 {\color{igmis-muted}\emph{Content forthcoming.}}
 
 \section{Billion-Scale Indexes}
 \label{sec:billion-scale}
 
+\begin{itemize}
+    \item \term{Goals}:
+    \begin{enumerate}
+        \item Estimate the memory of an index over one billion vectors and compare the memory with the capacity of one server.
+        \item Serve a graph index from solid-state drives (SSDs) with compressed vectors in memory, as in DiskANN.
+        \item Split an index into shards across machines and merge the top-k results of the shards.
+        \item Insert and delete vectors in a large index without rebuilding the index.
+    \end{enumerate}
+\end{itemize}
+
 {\color{igmis-muted}\emph{Content forthcoming.}}
 
 \section{Web Search Engine Architecture}
 \label{sec:web-search}
 
+\begin{itemize}
+    \item \term{Goals}:
+    \begin{enumerate}
+        \item Crawl the web while respecting politeness rules, keeping pages fresh, and removing duplicate pages.
+        \item Rank web pages by link structure with PageRank.
+        \item Process a query in stages: fast candidate retrieval, learning-to-rank scoring, and final re-ranking.
+        \item Serve queries at web scale with index sharding, replication, result caching, and tail-latency control.
+    \end{enumerate}
+\end{itemize}
+
 {\color{igmis-muted}\emph{Content forthcoming.}}
 
 \section{Retrieval for LLMs}
 \label{sec:retrieval-llm}
+
+\begin{itemize}
+    \item \term{Goals}:
+    \begin{enumerate}
+        \item Explain retrieval-augmented generation (RAG): retrieve passages for a question and add the passages to the prompt of a large language model (LLM).
+        \item Split documents into chunks and choose the chunk size and the embedding model of a RAG index.
+        \item Evaluate a RAG system on both retrieval recall and answer quality.
+        \item Connect retrieval to LLM internals: top-k attention over the key-value (KV) cache runs a vector search inside the model (Section~\ref{sec:topk}).
+    \end{enumerate}
+\end{itemize}
 
 {\color{igmis-muted}\emph{Content forthcoming.}}
