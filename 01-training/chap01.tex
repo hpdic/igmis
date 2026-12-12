@@ -1,7 +1,7 @@
 \chapter{LLM Training Systems}
 
 \begin{itemize}
-    \item \term{Goal}: explain the execution loop, memory bill, mixed-precision numerics, and multi-GPU partitioning behind training a modern Large Language Model (LLM).
+    \item \term{Goal}: explain the execution loop, memory bill, and multi-GPU partitioning behind training a modern Large Language Model (LLM).
     \item \term{Running examples}:
     \begin{itemize}
         \item \term{Qwen2.5-72B}: clean dense architecture with Grouped-Query Attention (GQA).
@@ -87,10 +87,10 @@ The tokenizer splits text into pieces called \defn{tokens} and maps each piece t
 \label{sec:core-systems}
 
 \begin{itemize}
-    \item Modern GPUs execute LLM matrix multiplications on specialized hardware units called \defn{Tensor Cores}. Unlike general-purpose GPU cores that process one scalar value at a time, Tensor Cores multiply small matrix tiles in a single cycle and deliver the vast majority of an accelerator's compute throughput (about 989 trillion floating-point operations per second, TFLOPS, in 16-bit brain floating point, BF16, on an NVIDIA H100 SXM GPU). During training, all \code{N = B * (T-1)} token positions are known upfront; consequently, every linear projection multiplies an activation matrix \shape{[N, K]} by a weight matrix \shape{[K, M]} in one large \defn{General Matrix-Matrix Multiplication (GEMM)} that maps directly onto Tensor Cores.
-    \item The \defn{Roofline model} determines whether a GPU operation is limited by compute speed or by memory bandwidth through one ratio called \defn{arithmetic intensity}, which counts floating-point operations (FLOPs) performed per byte transferred from GPU High-Bandwidth Memory (HBM). Every GPU has a hardware crossover called the \defn{ridge point}, equal to peak compute throughput divided by peak HBM bandwidth. On an NVIDIA H100 SXM GPU (989 TFLOPS in BF16 and 3.35 TB per second of HBM bandwidth), the ridge point is roughly 295 FLOPs per byte. Operations below 295 FLOPs per byte leave Tensor Cores waiting on HBM transfers and are \defn{memory-bound}; operations above 295 FLOPs per byte feed Tensor Cores fast enough to hit peak arithmetic speed and are \defn{compute-bound}.
-    \item Training sits firmly in the compute-bound region because loading a weight matrix once from HBM reuses every weight over all \code{N} tokens in the batch. Multiplying \shape{[N, K]} by \shape{[K, M]} performs \(2 N K M\) FLOPs (one multiply and one add per inner-product term) while transferring \(2(N K + K M + N M)\) bytes in BF16 (2 bytes per number). For a typical large projection with \(N = K = M = 8,192\), arithmetic intensity reaches roughly \(2,730\) FLOPs per byte, nearly 10$\times$ above the H100 ridge point of 295. Tensor Cores therefore remain saturated during training unless distributed communication stalls execution.
-    \item \term{Contrast with Chapter 2}: autoregressive decoding generates only one new token at a time (\code{N = 1} for a single request), collapsing the exact same projection into a \defn{General Matrix-Vector Multiplication (GEMV)}. With \(N = 1\) and \(K = M = 8,192\), the GPU still reads the entire \shape{[K, M]} weight matrix (\(2 K M\) bytes in BF16) yet performs only \(2 K M\) FLOPs, yielding an arithmetic intensity of roughly 1 FLOP per byte (nearly 300$\times$ below the H100 ridge point). Autoregressive decoding is therefore severely memory-bound, leaving most Tensor Cores idle while waiting for weights to stream from HBM.
+    \item Modern GPUs execute LLM matrix multiplications on specialized hardware units called \defn{Tensor Cores}. Unlike general-purpose GPU cores that process one scalar value at a time, Tensor Cores multiply small matrix tiles in a single cycle and deliver the vast majority of an accelerator's compute throughput, measured in trillions of floating-point operations per second (TFLOPS). During training, all \code{N = B * (T-1)} token positions are known upfront; consequently, every linear projection multiplies an activation matrix \shape{[N, K]} by a weight matrix \shape{[K, M]} in one large \defn{General Matrix-Matrix Multiplication (GEMM)} that maps directly onto Tensor Cores.
+    \item The \defn{Roofline model} determines whether a GPU operation is limited by compute speed or by memory bandwidth through one ratio called \defn{arithmetic intensity}, which counts floating-point operations (FLOPs) performed per byte transferred from GPU High-Bandwidth Memory (HBM). Every GPU has a hardware crossover called the \defn{ridge point}, equal to peak compute throughput divided by peak HBM bandwidth. For matrix multiplications in 16-bit brain floating point (BF16), the ridge point is \code{312 TFLOPS / 2.04 TB/s $\approx$ 153} FLOPs per byte on an 80~GB NVIDIA A100 SXM GPU and \code{989 TFLOPS / 3.35 TB/s $\approx$ 295} FLOPs per byte on an NVIDIA H100 SXM GPU. Operations below the ridge point leave Tensor Cores waiting on HBM transfers and are \defn{memory-bound}; operations above the ridge point feed Tensor Cores fast enough to hit peak arithmetic speed and are \defn{compute-bound}.
+    \item Training sits firmly in the compute-bound region because loading a weight matrix once from HBM reuses every weight over all \code{N} tokens in the batch. Multiplying \shape{[N, K]} by \shape{[K, M]} performs \(2 N K M\) FLOPs (one multiply and one add per inner-product term) while transferring \(2(N K + K M + N M)\) bytes in BF16 (2 bytes per number). For a typical large projection with \(N = K = M = 8,192\), arithmetic intensity reaches roughly \(2,730\) FLOPs per byte, more than 9 times the ridge points of the A100 and the H100. Tensor Cores therefore remain saturated during training unless distributed communication stalls execution.
+    \item \term{Contrast with Chapter 2}: autoregressive decoding generates only one new token at a time (\code{N = 1} for a single request), collapsing the exact same projection into a \defn{General Matrix-Vector Multiplication (GEMV)}. With \(N = 1\) and \(K = M = 8,192\), the GPU still reads the entire \shape{[K, M]} weight matrix (\(2 K M\) bytes in BF16) yet performs only \(2 K M\) FLOPs, yielding an arithmetic intensity of roughly 1 FLOP per byte (more than 150 times below the ridge points of the A100 and the H100). Autoregressive decoding is therefore severely memory-bound, leaving most Tensor Cores idle while waiting for weights to stream from HBM.
 \end{itemize}
 
 % -----------------------------------------------------------------------------
@@ -177,7 +177,7 @@ Training HBM divides into \defn{static state} (memory fixed by total parameter c
 \subsection{Static State: 16-Byte Rule}
 \label{sec:static-state}
 
-Training needs 16 bytes of GPU memory for each of the \code{P} weights in the matrices of the model, such as \(W_Q\) in attention and \(W_1\) in the FFN, although the forward pass uses each weight in only 2 bytes of BF16. The other 14 bytes hold the gradient of the weight in BF16 (2 bytes) and three numbers that AdamW keeps for the weight in 32-bit floating point (FP32, 4 bytes each): a copy of the weight called the \defn{master weight}, and the two running averages \code{m} and \code{v} (Section~\ref{sec:four-phases}). These 16 bytes per weight do not depend on the batch and form the static state. The weight and its gradient use BF16, because the matrix multiplications of the forward and backward passes run in BF16, the format in which Tensor Cores run fastest (Section~\ref{sec:core-systems}). The master weight uses FP32, because BF16 keeps only 2 to 3 significant decimal digits and loses small updates. For example, adding an AdamW update of \(0.0001\) to a weight of \(1.0\) gives \(1.0001\), which BF16 rounds back to \(1.0\). AdamW therefore applies every update to the master weight, and the trainer rounds the master weight to BF16 again before the next forward pass. Table~\ref{tab:static-state} lists the five numbers per weight.
+Training needs 16 bytes of GPU memory for each of the \code{P} weights in the matrices of the model, such as \(W_Q\) in attention and \(W_1\) in the FFN, although the forward pass uses each weight in only 2 bytes of BF16. The other 14 bytes hold the gradient of the weight in BF16 (2 bytes) and three numbers that AdamW keeps for the weight in 32-bit floating point (FP32, 4 bytes each): a copy of the weight called the \defn{master weight}, and the two running averages \code{m} and \code{v} (Section~\ref{sec:four-phases}). These 16 bytes per weight do not depend on the batch and form the static state. The weight and the gradient of the weight use BF16, because the matrix multiplications of the forward and backward passes run faster in BF16 than in FP32. The master weight uses FP32, because BF16 keeps only 2 to 3 significant decimal digits and loses small updates. For example, adding an AdamW update of \(0.0001\) to a weight of \(1.0\) gives \(1.0001\), which BF16 rounds back to \(1.0\). AdamW therefore applies every update to the master weight, and the trainer rounds the master weight to BF16 again before the next forward pass. Table~\ref{tab:static-state} lists the five numbers per weight.
 
 \begin{table}[!htb]
 \centering
@@ -242,58 +242,17 @@ Two techniques reduce activation memory, and both recompute values in the backwa
 \end{itemize}
 
 % -----------------------------------------------------------------------------
-\section[Mixed Precision: BF16 and FP8]{\todo\ Mixed Precision: BF16 and FP8}
+\section{Multi-GPU Parallelism}
 
-\subsection{Floating-Point Formats and NVIDIA H100 Throughput}
+Section 1.3 established that frontier LLMs require terabytes of training HBM, far beyond the memory of one GPU (e.g., 80~GB on an NVIDIA A100 or H100 and 141~GB on an NVIDIA H200). Training therefore splits each step across many GPUs along several \defn{parallelism axes}, and every axis divides a different part of the step, such as the batch or the weight matrices, at the cost of communication between GPUs. Links inside a server carry data far faster than the network between servers, so a training layout keeps the axes that communicate the most inside a server.
 
-Every floating-point number divides its bits into one \defn{sign bit} (positive or negative), \defn{exponent bits} (controlling numeric range before overflowing to infinity or underflowing to zero), and \defn{mantissa bits} (controlling significant digits of precision). In neural-network training, avoiding overflow and underflow (exponent range) matters far more than 7-digit decimal precision (mantissa bits), because gradients already carry statistical noise across batches. Shorter formats shrink HBM traffic and pack more operations per cycle into Tensor Cores, measured in TFLOPS (Table~\ref{tab:fp-formats}).
-
-\begin{table}[!htb]
-\centering
-\small
-\caption{Floating-point formats and peak dense throughput on an NVIDIA H100 SXM GPU.}
-\label{tab:fp-formats}
-\begin{tabularx}{\linewidth}{@{}l c c Y@{}}
-\toprule
-\term{Format} & \term{Bits (Sign, Exp, Mantissa)} & \term{H100 Peak} & \term{Range and Training Behavior} \\
-\midrule
-\code{FP32} & 32 (1, 8, 23) & 67 TFLOPS & Wide range (up to \(3.4 \times 10^{38}\)) and 7 decimal digits; baseline precision \\
-\code{FP16} & 16 (1, 5, 10) & 989 TFLOPS & Narrow range (overflows above \(65{,}504\)); requires manual loss scaling \\
-\code{BF16} & 16 (1, 8, 7) & 989 TFLOPS & Same range as FP32 (no loss scaling); 15$\times$ compute, half HBM traffic \\
-\code{FP8 (E4M3)} & 8 (1, 4, 3) & 1,979 TFLOPS & Max finite value \(448\); 30$\times$ compute, one quarter HBM traffic \\
-\bottomrule
-\end{tabularx}
-\end{table}
-
-\subsection{Standard BF16 Recipe (e.g., Qwen2.5)}
-
-\begin{itemize}
-    \item Forward and backward GEMMs run in \code{BF16}. Because BF16 uses the same 8 exponent bits as FP32, BF16 avoids the overflow errors and manual \defn{loss scaling} (temporarily multiplying the loss by a large constant so small gradients do not underflow to zero in FP16) required by older FP16 recipes.
-    \item Master weights and AdamW states (\code{m} and \code{v}) remain in \code{FP32} so tiny per-step updates do not round to zero; when accumulating gradients over many micro-batches, trainers can also keep an \code{FP32} gradient buffer (raising the static floor from \code{16P} to \code{18P}).
-\end{itemize}
-
-\subsection{DeepSeek-V3 FP8 Mixed-Precision Recipe}
-
-\begin{itemize}
-    \item DeepSeek-V3 runs nearly all GEMMs in \code{FP8 (E4M3)} (4 exponent bits, 3 mantissa bits) while accumulating each dot product's running sum in \code{FP32} registers inside Tensor Cores so rounding errors do not compound across thousands of terms.
-    \item \term{Failure mode of naive per-tensor FP8 scaling}: because FP8 (\code{E4M3}) cannot represent numbers above \(448\), every tensor must be divided by a \defn{scale factor} before casting to FP8 and multiplied back afterward. If a few outlier activation entries equal \(100\) while normal entries are near \(0.01\), one global scale factor sized for \(100\) shrinks \(0.01\) below FP8's smallest representable value, rounding normal entries to zero.
-    \item \term{Fine-grained block scaling}: DeepSeek-V3 assigns an independent scale factor to every small \code{1 $\times$ 128} activation tile and every \code{128 $\times$ 128} weight block. Isolating each outlier inside a tiny 128-element tile preserves accuracy across all other tiles.
-    \item \term{Sensitive components kept in higher precision}: Token Embedding, LM head, MoE router, RMSNorm, and Attention stay in BF16 or FP32; those layers account for a small fraction of total FLOPs but strongly govern numerical stability.
-    \item \term{BF16 optimizer states}: DeepSeek-V3 stores AdamW's \code{m} and \code{v} in \code{BF16} (2 bytes each) instead of FP32 (4 bytes each), cutting static HBM per parameter from 16 bytes to 12 bytes while keeping master weights in FP32.
-\end{itemize}
-
-% -----------------------------------------------------------------------------
-\section{Five Axes of Parallelism}
-
-Section 1.3 established that frontier LLMs require terabytes of training HBM, far beyond one 94 GB GPU. Multi-GPU training splits batches, weights, or layers across dozens to thousands of GPUs connected by two distinct network tiers and synchronized by four communication primitives.
-
-\subsection{Hardware Interconnects and Collective Communication Primitives}
+\subsection[Hardware Interconnects and Collective Communication Primitives]{\todo\ Hardware Interconnects and Collective Communication Primitives}
 
 \begin{itemize}
     \item \term{Two physical GPU interconnects}:
     \begin{itemize}[beginpenalty=10000]
-        \item \term{Intra-node fabric (e.g., NVIDIA NVLink)}: direct high-speed links connecting the 8 GPUs inside one server, providing roughly 900 GB per second bidirectional bandwidth per H100 SXM GPU.
-        \item \term{Cross-node network (e.g., InfiniBand, IB, or Ethernet)}: network switches linking separate 8-GPU servers, providing roughly 50 GB per second per GPU (about 18$\times$ slower than NVLink).
+        \item \term{Intra-node fabric (e.g., NVIDIA NVLink)}: direct high-speed links connecting the 8 GPUs inside one server, providing each GPU 300 GB per second in each direction in an A100 server and 450 GB per second in an H100 server.
+        \item \term{Cross-node network (e.g., InfiniBand, IB, or Ethernet)}: network switches linking separate 8-GPU servers, providing each GPU 25 GB per second in each direction in an A100 server and 50 GB per second in an H100 server. The network is therefore \code{300 / 25 = 12} times slower than NVLink in an A100 server and \code{450 / 50 = 9} times slower in an H100 server.
     \end{itemize}
     \item \term{Four multi-GPU communication primitives (\defn{collectives})}:
     \begin{itemize}
@@ -306,7 +265,7 @@ Section 1.3 established that frontier LLMs require terabytes of training HBM, fa
 
 \subsection{Partitioning Strategies}
 
-Every distributed training layout combines one or more of five parallelism axes, summarized below and matched to physical hardware links in Table~\ref{tab:parallelism}.
+Every distributed training layout combines one or more of the parallelism axes, summarized below and matched to physical hardware links in Table~\ref{tab:parallelism}.
 
 \begin{itemize}
     \item \term{Data Parallelism (DP)}: replicates all \code{16P} bytes of static state on each of \code{N\_dp} GPUs, splits the batch of \code{B} sequences evenly across the \code{N\_dp} GPUs, runs forward and backward independently on each GPU's slice, and executes one \code{AllReduce} to average gradients before every GPU applies the identical AdamW update. DP scales training throughput linearly yet does not reduce per-GPU static HBM (cannot fix OOM).
@@ -319,7 +278,7 @@ Every distributed training layout combines one or more of five parallelism axes,
 \begin{table}[!htb]
 \centering
 \small
-\caption{Partitioned state, communication, and bottleneck of the five parallelism axes.}
+\caption{Partitioned state, communication, and bottleneck of each parallelism axis.}
 \label{tab:parallelism}
 \begin{tabularx}{\linewidth}{@{}l Y Y Y@{}}
 \toprule
@@ -337,7 +296,7 @@ Every distributed training layout combines one or more of five parallelism axes,
 \subsection{Interconnect Matching and Context Parallelism}
 
 \begin{itemize}
-    \item \term{Interconnect matching rule}: assign communication-intensive, latency-sensitive axes (\code{TP} for dense models, or intra-node \code{EP}) to intra-node NVLink (900 GB per second); assign lower-frequency or overlap-friendly axes (\code{PP}, \code{ZeRO-1 DP}, and overlapped \code{EP}) to cross-node InfiniBand (50 GB per second).
+    \item \term{Interconnect matching rule}: assign communication-intensive, latency-sensitive axes (\code{TP} for dense models, or intra-node \code{EP}) to intra-node NVLink; assign lower-frequency or overlap-friendly axes (\code{PP}, \code{ZeRO-1 DP}, and overlapped \code{EP}) to cross-node InfiniBand.
     \item \term{Context Parallelism (CP)}: for very long sequences (e.g., \code{T = 65,536} to \code{131,072}), a single sequence's activations can exceed one GPU's HBM even at \code{B = 1}. \defn{Context parallelism} splits the sequence length \code{T} into chunks across GPUs and circulates \code{K} and \code{V} chunks around a logical ring (e.g., Ring Attention) so every GPU computes exact Attention for its own token chunk against all earlier chunks without storing full-sequence activations.
 \end{itemize}
 
@@ -392,8 +351,8 @@ During autoregressive inference (Chapter 2), the model generates one new token p
 \subsection{Weight Footprint and Compute in Dense and MoE Models}
 
 \begin{itemize}
-    \item \term{Dense 72B (Qwen2.5-72B)}: holds \code{72.7B $\times$ 2 bytes $\approx$ 145 GB} of weights in BF16, requiring at least 2$\times$ H100 GPUs (94 GB each) to store the weights, and executes all \code{72.7B} parameters for every generated token.
-    \item \term{MoE 671B (DeepSeek-V3)}: holds \code{671B $\times$ 1 byte = 671 GB} of weights in FP8, requiring a full 8$\times$ H100 server (752 GB aggregate HBM) just to hold all experts in memory, yet executes only \code{37B} active parameters per generated token.
+    \item \term{Dense 72B (Qwen2.5-72B)}: holds \code{72.7B $\times$ 2 bytes $\approx$ 145 GB} of weights in BF16, requiring at least 2 A100 or H100 GPUs (80~GB each) to store the weights, and executes all \code{72.7B} parameters for every generated token.
+    \item \term{MoE 671B (DeepSeek-V3)}: holds \code{671B $\times$ 1 byte = 671 GB} of weights in FP8, requiring at least 9 A100 or H100 GPUs (80~GB each) just to hold all experts in memory, yet executes only \code{37B} active parameters per generated token.
 \end{itemize}
 
 \subsection{Post-Training and Large-Scale Inference}
