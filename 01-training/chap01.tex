@@ -305,5 +305,14 @@ Sections~\ref{sec:training-loop} through~\ref{sec:train-dsv3} covered \defn{pre-
     \item \term{Systems consequence}: generating a rollout is inference, because the model writes each rollout one token at a time, exactly as a served model writes an answer (Chapter 2). The \code{G} long rollouts of every prompt take most of the GPU time of RL post-training, so fast RL training needs the fast inference of Chapter 2.
 \end{itemize}
 
+Updating every weight during SFT or RL keeps the full static state of 16 bytes per weight (Section~\ref{sec:static-state}), or \code{16 $\times$ 72.7B $\approx$ 1.16 TB} for Qwen2.5-72B~\cite{qwen2024qwen25}. \defn{Parameter-efficient fine-tuning (PEFT)} freezes the pre-trained weights and trains only a small number of new weights. The trainer keeps no gradient, master weight, or AdamW states for a frozen weight, leaving only the 2 bytes of the BF16 weight itself. Two common designs place the new weights differently:
+
+\begin{itemize}
+    \item \term{Adapters}~\cite{houlsby2019adapters}: insert a small new layer after the attention and after the FFN of every Transformer block. Each \defn{adapter} multiplies the token vector of length \code{D} by a \shape{[D, r]} matrix, applies a nonlinear function, multiplies the result by an \shape{[r, D]} matrix, and adds the output back to the token vector, with \code{r} far smaller than \code{D}. The new layers stay in the model after training, adding steps to every forward pass and slowing inference~\cite{hu2022lora}.
+    \item \term{Low-Rank Adaptation (LoRA)}~\cite{hu2022lora}: trains two small matrices \(A\) (shape \shape{[K, r]}) and \(B\) (shape \shape{[r, M]}) beside a frozen weight matrix \(W\) of shape \shape{[K, M]}, such as \(W_Q\) in attention, computing \(xW + (xA)B\) in place of \(xW\). With \code{K = M = 8,192} and \code{r = 16}, \(A\) and \(B\) hold \code{2 $\times$ 8,192 $\times$ 16 = 262,144} weights, about 0.4\% of the \code{8,192 $\times$ 8,192 = 67,108,864} weights of \(W\). After training, adding the product \(AB\) to \(W\) yields one matrix of the original shape; inference then runs as fast as in the original model~\cite{hu2022lora}.
+\end{itemize}
+
+With either design, Qwen2.5-72B needs about \code{2 $\times$ 72.7B $\approx$ 145 GB} for the frozen weights plus a small static state for the new weights, the memory of at least 2 GPUs with 80~GB instead of the 15 GPUs of full training (Section~\ref{sec:static-state}).
+
 % -----------------------------------------------------------------------------
 \printbibliography[heading=subbibliography, title={References}]

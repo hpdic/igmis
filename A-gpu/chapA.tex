@@ -1,0 +1,61 @@
+\chapter{GPU Architecture and Execution}
+\chaptermark{GPU Architecture}
+
+\section{NVIDIA A100, H100, and GH200}
+\label{sec:gpu-generations}
+
+Table~\ref{tab:gpu-specs} compares the A100~\cite{nvidia-a100} of the Ampere architecture, the H100~\cite{nvidia-h100} of the Hopper architecture, and the GH200 Grace Hopper Superchip~\cite{nvidia-gh200} of NVIDIA in the size and bandwidth of the GPU memory, called high-bandwidth memory (HBM), in compute throughput, and in the link to the CPU. The GH200 places one Hopper GPU and one Grace CPU with 72 Arm cores in a single package. Compute throughput counts dense matrix multiplications in 16-bit brain floating point (BF16) and in 8-bit floating point (FP8), measured in trillions of floating-point operations per second (TFLOPS). NVIDIA product pages also list twice the throughput for matrices with structured sparsity. The FP8 column has no value for the A100, because the A100 does not support FP8.
+
+\begin{table}[!htb]
+\centering
+\small
+\caption{Memory, compute throughput, and CPU link of three NVIDIA data center products.}
+\label{tab:gpu-specs}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}l l l r r l@{}}
+\toprule
+\term{Product} & \term{HBM} & \term{HBM bandwidth} & \term{BF16 TFLOPS} & \term{FP8 TFLOPS} & \term{Link to CPU} \\
+\midrule
+A100 & 80~GB & 2.04~TB/s & 312 & -- & PCIe Gen4, 64~GB/s \\
+H100 & 80~GB & 3.35~TB/s & 989 & 1,979 & PCIe Gen5, 128~GB/s \\
+GH200 & 96 or 144~GB & 4 or 4.9~TB/s & 990 & 1,979 & NVLink-C2C, 900~GB/s \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+The A100 and the H100 exchange data with the CPU of the server through Peripheral Component Interconnect Express (PCIe). The GH200 replaces PCIe with NVLink Chip-to-Chip (NVLink-C2C) at 900~GB/s, about \code{900 / 128 $\approx$ 7} times the 128~GB/s of the PCIe Gen5 link of the H100. With direct access to the 480~GB of CPU memory through NVLink-C2C, the GPU of the GH200 reaches up to \code{144 + 480 = 624}~GB of fast memory, compared with 80~GB of HBM on the A100 or the H100.
+
+\section{GPUs Within a Node}
+\label{sec:intra-node}
+
+GPUs inside one node exchange data directly through NVLink~\cite{nvidia-nvlink} instead of through PCIe and the CPU. Every NVLink link carries 25~GB/s in each direction~\cite{nersc-perlmutter}. The 600~GB/s of NVLink bandwidth in both directions of an A100~\cite{nvidia-a100} therefore comes from \code{600 / (2 * 25) = 12} links, while the H100 and the GPU of the GH200 have 18 links for 900~GB/s~\cite{nvidia-nvlink}. A node wires the NVLink links of the GPUs in one of two ways:
+
+\begin{itemize}
+    \item \term{Through NVLink switches}: NVLink switch chips (NVSwitch)~\cite{nvidia-nvlink} receive all NVLink links of every GPU and forward data between any two GPUs at the full NVLink bandwidth of a GPU. In an 8-GPU DGX H100 server~\cite{nvidia-dgxh100}, four NVSwitch chips give every pair of GPUs \code{900 / 2 = 450}~GB/s in each direction.
+    \item \term{Direct links between pairs}: a node with 4 GPUs and no switch chips splits the links of every GPU evenly among the 3 other GPUs. In a GPU node of the Perlmutter supercomputer~\cite{nersc-perlmutter}, every pair of A100 GPUs shares \code{12 / 3 = 4} links, or \code{4 * 25 = 100}~GB/s in each direction. In a node of the DeltaAI supercomputer~\cite{ncsa-deltaai}, every pair of GH200 superchips shares \code{18 / 3 = 6} links, or \code{6 * 25 = 150}~GB/s in each direction.
+\end{itemize}
+
+Direct links limit one pair of GPUs to one third of the NVLink bandwidth of a GPU. A GPU uses the full bandwidth only when sending to all 3 other GPUs at once, as in an AllReduce (Section~\ref{sec:interconnects}).
+
+\section{Nodes Within a Cluster}
+\label{sec:inter-node}
+
+Nodes exchange data through network cards and switches at roughly one order of magnitude below the NVLink bandwidth inside a node. A cable joins the network card of every GPU or superchip to a port of a network switch. A large cluster joins many switches in several levels. The 8 InfiniBand cards of a DGX H100 server~\cite{nvidia-dgxh100} carry 400~Gb/s each, or \code{400 Gb/s / 8 bits per byte = 50 GB/s} per GPU in each direction. Perlmutter~\cite{nersc-perlmutter} and DeltaAI~\cite{ncsa-deltaai} give every GPU or superchip one Slingshot card of \code{200 Gb/s / 8 bits per byte = 25 GB/s} in each direction. Table~\ref{tab:node-vs-network} sets the network card of a GPU against the NVLink links of the same GPU in the three nodes of Section~\ref{sec:intra-node}: the network is 9 to 18 times slower.
+
+\begin{table}[!htb]
+\centering
+\small
+\caption{Bandwidth per GPU in each direction over NVLink and over the network.}
+\label{tab:node-vs-network}
+\begin{tabular}{@{}l l r r r@{}}
+\toprule
+\term{Node} & \term{GPU} & \term{NVLink} & \term{Network} & \term{NVLink / Network} \\
+\midrule
+Perlmutter & A100 & 300~GB/s & 25~GB/s & 12 \\
+DGX H100 & H100 & 450~GB/s & 50~GB/s & 9 \\
+DeltaAI & GH200 & 450~GB/s & 25~GB/s & 18 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\printbibliography[heading=subbibliography, title={References}]

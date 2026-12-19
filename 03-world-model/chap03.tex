@@ -1,0 +1,60 @@
+\chapter{World Model Systems}
+
+\begin{itemize}
+    \item \term{Goal}: explain how a video world model turns user controls into new video frames in real time and why the memory of earlier frames grows into the main systems cost.
+    \item \term{Running examples}: Self-Forcing~\cite{huang2025selfforcing}, built on the 1.3B-parameter Wan2.1 text-to-video model~\cite{wan2025}, and the camera-controlled world model LingBot-World-Fast~\cite{lingbot2026world}, plus one video of 5 seconds at \code{832 $\times$ 480} pixels and 16 frames per second.
+\end{itemize}
+
+\section{Video World Models}
+\label{sec:world-models}
+
+A \defn{world model} such as LingBot-World-Fast~\cite{lingbot2026world} generates the next frames of a video from the frames generated so far and from a control input of the user, such as a key press or a camera movement. The task mirrors next-token prediction in a large language model (LLM, Chapter 1), with video frames in place of text tokens. The authors of Self-Forcing~\cite{huang2025selfforcing} argue that interactive use requires a generation speed above the playback rate of the video as well as a short delay between a control and the frames that respond to the control. Self-Forcing generates 17 frames per second on one H100 GPU for video that plays at 16 frames per second. LingBot-World-Fast keeps the delay under 1 second at 16 frames per second.
+
+One frame of \code{832 $\times$ 480} pixels holds \code{832 $\times$ 480 $\times$ 3 = 1,198,080} numbers (red, green, and blue per pixel), far too many for a Transformer to read directly. Both running examples therefore compress the video with Wan-VAE~\cite{wan2025}, a separate network of the type called \defn{variational autoencoder (VAE)}. The compressing half of Wan-VAE shrinks the video into a \defn{latent video}; the restoring half rebuilds the frames from the latent video after generation. The compressing half keeps the first frame as one \defn{latent frame} and merges every later group of 4 frames into one latent frame. Inside a latent frame, every \code{8 $\times$ 8} block of pixels becomes one position holding 16 numbers. A video of \code{1 + T} frames with width \code{W} and height \code{H} thus becomes \code{1 + T / 4} latent frames of \code{W/8 $\times$ H/8} positions. The 5-second video of the running examples has \code{1 + 5 $\times$ 16 = 81} frames and therefore \code{1 + 80 / 4 = 21} latent frames of \code{832/8 $\times$ 480/8 = 104 $\times$ 60} positions. The 81 frames hold \code{81 $\times$ 1,198,080 = 97,044,480} numbers, while the 21 latent frames hold \code{21 $\times$ 104 $\times$ 60 $\times$ 16 = 2,096,640} numbers, about 46 times fewer.
+
+The Transformer of Wan2.1~\cite{wan2025} merges every \code{2 $\times$ 2} block of positions into one token. A latent frame of \code{104 $\times$ 60} positions thus becomes \code{104/2 $\times$ 60/2 = 52 $\times$ 30 = 1,560} tokens, for \code{21 $\times$ 1,560 = 32,760} tokens in the 5-second video. A one-minute video at 16 frames per second has \code{1 + 60 $\times$ 16 = 961} frames, or \code{1 + 960 / 4 = 241} latent frames with \code{241 $\times$ 1,560 = 375,960} tokens, nearly 3 times the 128K-token context of DeepSeek-V3~\cite{deepseek2024v3}.
+
+Both running examples continue training from a base model of the Wan family~\cite{wan2025} and feed the tokens through a stack of Transformer blocks (Section~\ref{sec:transformer-block}). Table~\ref{tab:wm-models} lists the base model and the size of the stack for each running example.
+
+\begin{table}[!htb]
+\centering
+\small
+\caption{Transformer stacks of the two running examples.}
+\label{tab:wm-models}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}l l r r r l@{}}
+\toprule
+\term{Model} & \term{Base model} & \term{Blocks} & \term{Width \code{D}} & \term{Heads} & \term{Control} \\
+\midrule
+Self-Forcing & Wan2.1 text-to-video, 1.3B~\cite{wan2025repo} & 30 & 1,536 & 12 & Text prompt \\
+LingBot-World-Fast & Wan2.2 image-to-video, 14B~\cite{lingbot2026fast} & 40 & 5,120 & 40 & Camera poses \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+
+\section[Video Diffusion Transformers]{\todo\ Video Diffusion Transformers}
+\label{sec:video-dit}
+
+{\color{igmis-muted}\emph{Content forthcoming.}}
+
+\section{Autoregressive Video Generation}
+\label{sec:ar-video}
+
+{\color{igmis-muted}\emph{Content forthcoming.}}
+
+\section{Interactive Generation with Actions}
+\label{sec:interactive-wm}
+
+{\color{igmis-muted}\emph{Content forthcoming.}}
+
+\section{Long-Term Memory}
+\label{sec:long-memory}
+
+{\color{igmis-muted}\emph{Content forthcoming.}}
+
+\section{Exact Top-k Attention at Scale}
+\label{sec:wm-topk}
+
+{\color{igmis-muted}\emph{Content forthcoming.}}
+
+\printbibliography[heading=subbibliography, title={References}]
