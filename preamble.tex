@@ -14,6 +14,11 @@
 \usepackage{enumitem}
 \usepackage{listings}
 \usepackage{titlesec}
+\usepackage[titles]{tocloft}
+\renewcommand{\cftchappresnum}{Chapter~}
+\newlength{\igmischapnumwidth}
+\settowidth{\igmischapnumwidth}{\cftchapfont Appendix~A\quad}
+\setlength{\cftchapnumwidth}{\igmischapnumwidth}
 \usepackage{fancyhdr}
 \usepackage[backend=biber, style=numeric, sorting=none, refsection=chapter, doi=false, url=false, eprint=false, isbn=false]{biblatex}
 \addbibresource{references.bib}
