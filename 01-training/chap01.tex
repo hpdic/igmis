@@ -294,6 +294,7 @@ DeepSeek-V3~\cite{deepseek2024v3} trains the MoE model of Section~\ref{sec:ffn-m
 
 % -----------------------------------------------------------------------------
 \section{Post-Training}
+\label{sec:post-training}
 
 Once training finishes, the trainer discards gradients, AdamW states (\code{m} and \code{v}), and saved activations, saving only the learned model weights to disk as a static \defn{model checkpoint}.
 
