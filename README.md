@@ -23,6 +23,7 @@ Systems-first lecture notes (in LaTeX) on how modern generative AI models are tr
 | **03** | World Model Systems | [03-world-model/chap03.tex](03-world-model/chap03.tex) | Planned | Planned | Planned |
 | **04** | Information Retrieval Systems | [04-retrieval/chap04.tex](04-retrieval/chap04.tex) | Planned | Planned | Planned |
 | **A** | GPU Architecture and Execution (appendix) | [A-gpu/chapA.tex](A-gpu/chapA.tex) | — | — | Draft |
+| **B** | Parallel and Distributed Computing (appendix) | [B-parallel/chapB.tex](B-parallel/chapB.tex) | — | — | Draft |
 
 *Lecture notes compile via [igmis.tex](igmis.tex) into [igmis.pdf](igmis.pdf); hands-on lab guides and H100/CPU benchmarks compile via [igmis-labs.tex](igmis-labs.tex) into [igmis-labs.pdf](igmis-labs.pdf).*
 

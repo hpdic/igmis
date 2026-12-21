@@ -1,0 +1,101 @@
+\chapter{Parallel and Distributed Computing}
+\chaptermark{Parallel Computing}
+
+\section{Performance Models}
+\label{sec:perf-models}
+
+Performance models predict how much faster a program runs on \code{p} cores than on one core. The \defn{speedup} \(S(p) = T_1 / T_p\) divides the running time \(T_1\) of the best serial program by the running time \(T_p\) of the parallel program on \code{p} cores. The \defn{efficiency} \(E(p) = S(p) / p\) then measures the share of the \code{p} cores that does useful work. For example, an array sum with OpenMP (Open Multi-Processing) ran 8.77 times faster on 16 cores than on one core of the same server, an efficiency of \code{8.77 / 16 $\approx$ 0.55}.
+
+Amdahl's law~\cite{amdahl1967} bounds the speedup of a fixed problem by the part of the program that cannot run in parallel. If a share \code{f} of the serial running time cannot be parallelized, \code{p} cores shrink only the remaining share \code{1 - f}, giving
+\[ S(p) = \frac{1}{f + (1 - f) / p}. \]
+As \code{p} grows without limit, the speedup approaches \(1 / f\). For example, a program with \code{f = 5\%} runs at most \code{1 / 0.05 = 20} times faster on any number of cores. On 1,024 cores, the same program reaches only \code{1 / (0.05 + 0.95 / 1,024) $\approx$ 19.6} times, an efficiency below 2\%. Figure~\ref{fig:models}a shows the speedup flattening at \(1 / f\) for serial shares from 1\% to 50\%.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{B-parallel/figures/models.pdf}
+\caption{Speedup under Amdahl's law (a) and attainable performance under the roofline model (b).}
+\label{fig:models}
+\end{figure}
+
+Gustafson's law~\cite{gustafson1988} instead grows the problem with the number of cores and keeps the running time fixed. If a share \code{s} of the parallel running time is serial, one core would need \code{s + p(1 - s)} times as long for the same work, giving the scaled speedup \(S(p) = s + p(1 - s)\). For \code{s = 5\%} and \code{p = 1,024}, the scaled speedup reaches \code{0.05 + 1,024 $\times$ 0.95 $\approx$ 973}. Amdahl's law describes \defn{strong scaling}, solving a fixed problem faster, while Gustafson's law describes \defn{weak scaling}, solving a larger problem in the same time. LLM training scales weakly, feeding more training data to more GPUs (Section~\ref{sec:partitioning}).
+
+The work-span model predicts the running time from the structure of the program instead of measured shares. The model represents the computation as a directed acyclic graph (DAG) of unit-time operations, with an edge from every operation to every operation that needs the result. The \defn{work} \(T_1\) counts all operations, and the \defn{span} \(T_\infty\) counts the operations on the longest path of the DAG and equals the running time on unboundedly many cores. Every schedule on \code{p} cores obeys \(T_p \ge T_1 / p\) and \(T_p \ge T_\infty\). Brent's theorem~\cite{brent1974} adds the upper bound \(T_p \le T_1 / p + T_\infty\). For example, applying a function to \code{n} independent elements has work \code{n} and span 1, while adding \code{n} numbers in a balanced binary tree has work \code{n - 1} and span \(\lceil \log_2 n \rceil\).
+
+Moving data often limits a parallel program more than computing does. For example, an 8-core laptop at about 4~GHz computes about 1,000 billion floating-point operations per second (GFLOPS) on 4-byte numbers but reads only about 80~GB/s, or 20 billion numbers per second, from main memory. Keeping the 8 cores busy therefore requires about \code{1,000 / 20 = 50} operations on every number read from memory. Few programs reuse every number that often, and the memory bandwidth instead of the cores then sets the speed.
+
+The roofline model~\cite{williams2009roofline} turns the memory limit into a bound on the attainable performance. The model describes the machine by the peak compute \code{P} in FLOPs per second and the memory bandwidth \code{B} in bytes per second. The program enters through the arithmetic intensity \code{I}, the FLOPs per byte moved from memory (Section~\ref{sec:core-systems}). The attainable performance is \(\min(P, I \times B)\), and the ridge point \(I^* = P / B\) separates memory-bound programs with \(I < I^*\) from compute-bound programs with \(I > I^*\). For example, summing \code{n} numbers performs \code{n} additions on \code{4n} bytes, an intensity of 0.25 FLOPs per byte, and attains only \code{min(1,000, 0.25 $\times$ 80) = 20} GFLOPS on the laptop, 2\% of the peak. Multiplying two \code{n $\times$ n} matrices performs \code{2n$^3$} FLOPs on \code{3 $\times$ 4n$^2$ = 12n$^2$} bytes, an intensity of \code{n / 6} that grows with \code{n}. For \code{n = 1,000}, the intensity of about 167 exceeds the ridge point of \code{1,000 / 80 = 12.5}, and the multiplication reaches the peak of 1,000 GFLOPS (Figure~\ref{fig:models}b).
+
+\section{OpenMP and MPI}
+\label{sec:openmp-mpi}
+
+Parallel programs share data either through common memory or through messages. The threads of one process share the memory of the process, whereas separate processes have separate memories and exchange data only through messages, even on the same node. OpenMP~\cite{openmp} parallelizes threads that share memory inside one node, while the Message Passing Interface (MPI)~\cite{mpi} coordinates processes that exchange messages on one or many nodes.
+
+Shared memory brings the risk of a data race. A \defn{data race} occurs when two threads access the same variable at the same time and at least one access writes the variable. Because \code{total += 1} reads \code{total}, adds 1, and writes the sum back in three steps, two threads can read the same old value and lose one increment. In one run, 8 threads that each added 1 a million times to a shared total ended with 1,596,466 instead of 8,000,000. A \defn{lock} prevents the race by admitting one thread at a time into the code that updates \code{total}, at the cost of running the updates one after another. Accumulating into a private local sum and updating the shared total once per thread removes almost all of the locking.
+
+OpenMP runs a program on one main thread until a parallel region, where the main thread forks a team of threads. At the end of the region, the team joins back at an implicit barrier, and only the main thread continues. The pragma \code{\#pragma omp parallel for} splits the iterations of the next loop among the team, and the compiler flag \code{-fopenmp} turns the pragmas on. Variables declared before the region are shared by all threads, whereas variables declared inside the region, including the loop index, are private to every thread. A temporary variable declared before the loop is therefore shared, and the threads overwrite the values of each other.
+
+The clause \code{reduction(+:sum)} in Listing~\ref{lst:omp-sum} gives every thread a private copy of \code{sum}, initialized to 0, and combines the private copies into \code{sum} at the end of the loop. The operator of a reduction must be associative and commutative, because the private copies combine in any order. By default, OpenMP splits the iterations into equal contiguous chunks before the loop starts. When the work per iteration varies, the clause \code{schedule(dynamic, 16)} instead hands out chunks of 16 iterations at run time to the threads that finish early.
+
+\begin{lstlisting}[style=parcpp, float=!htb, caption={Summing an array with an OpenMP reduction.}, label={lst:omp-sum}]
+#include <omp.h>
+
+// Sum n numbers with a team of threads.
+long parallelSum(const long* a, long n) {
+    long sum = 0;
+    #pragma omp parallel for reduction(+:sum)
+    for (long i = 0; i < n; i++) {
+        sum += a[i];   // each thread adds into a private copy of sum
+    }
+    return sum;        // the private copies were combined at the end of the loop
+}
+\end{lstlisting}
+
+MPI follows the model of \defn{single program, multiple data (SPMD)}, in which the command \code{mpirun -np 4 ./a.out} starts 4 copies of one program as separate processes, possibly on several nodes. Every process asks MPI for the total number of processes, called the \defn{size}, and for the number of the process from 0 to \code{size - 1}, called the \defn{rank}. With \code{n} tasks, the process of rank \code{r} works on the tasks from \code{r * n / size} up to \code{(r + 1) * n / size}. The calls \code{MPI\_Send} and \code{MPI\_Recv} move a buffer from one rank to another rank, and \code{MPI\_Recv} returns only after the message has arrived. The non-blocking versions \code{MPI\_Isend} and \code{MPI\_Irecv} return immediately, and \code{MPI\_Wait} blocks only when the process needs the transferred buffer. Computation can therefore overlap the transfer, and two ranks that send to each other at the same time cannot block each other forever in a \defn{deadlock}.
+
+Collective operations involve every rank at once and replace many point-to-point messages. The call \code{MPI\_Bcast} copies a buffer from a root rank to every rank. The call \code{MPI\_Reduce} combines one buffer from every rank with an operator such as \code{MPI\_SUM} and delivers the result to the root rank. The call \code{MPI\_Allreduce} delivers the combined result to every rank, the same AllReduce that sums gradients in data-parallel training (Section~\ref{sec:interconnects}). Listing~\ref{lst:mpi-mean} uses all three collectives to compute the mean of \code{n} numbers spread over the ranks and to count the numbers above the mean.
+
+\begin{lstlisting}[style=parcpp, float=!htb, caption={Computing a mean and a count with MPI collectives.}, label={lst:mpi-mean}]
+#include <cstdio>
+#include <mpi.h>
+
+int main(int argc, char** argv) {
+    MPI_Init(&argc, &argv);
+    int rank = 0, size = 1;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &size);
+
+    long n = 0;
+    if (rank == 0) {
+        n = 1000000;                                   // only rank 0 knows n
+    }
+    MPI_Bcast(&n, 1, MPI_LONG, 0, MPI_COMM_WORLD);     // now every rank does
+
+    const long lo = rank * n / size, hi = (rank + 1) * n / size;
+    long localSum = 0;
+    for (long i = lo; i < hi; i++) {
+        localSum += i;                                 // element i has value i
+    }
+
+    long total = 0;
+    MPI_Allreduce(&localSum, &total, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+    const double mean = static_cast<double>(total) / n;   // every rank needs it
+
+    long localCount = 0;
+    for (long i = lo; i < hi; i++) {
+        if (i > mean) {
+            localCount++;
+        }
+    }
+
+    long count = 0;
+    MPI_Reduce(&localCount, &count, 1, MPI_LONG, MPI_SUM, 0, MPI_COMM_WORLD);
+    if (rank == 0) {
+        std::printf("mean = %.1f, above mean: %ld\n", mean, count);
+    }
+
+    MPI_Finalize();
+    return 0;
+}
+\end{lstlisting}
+
+\printbibliography[heading=subbibliography, title={References}]

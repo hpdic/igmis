@@ -128,6 +128,24 @@
     xleftmargin=18pt
 }
 
+% C++ listings with OpenMP and MPI: same colors as the CUDA style
+\lstdefinelanguage{ParCpp}[ISO]{C++}{
+    morekeywords={size_t,nullptr,static_cast},
+    morekeywords=[2]{MPI_Init,MPI_Finalize,MPI_Comm_rank,MPI_Comm_size,MPI_Bcast,MPI_Reduce,MPI_Allreduce,MPI_COMM_WORLD,MPI_LONG,MPI_SUM,omp_get_thread_num},
+}
+\lstdefinestyle{parcpp}{
+    language=ParCpp,
+    keywordstyle=\color{code-kw},
+    keywordstyle=[2]\color{code-api},
+    commentstyle=\color{code-cm}\itshape,
+    stringstyle=\color{code-str},
+    moredelim=[l][\color{code-pp}]{\#},
+    numbers=left,
+    numberstyle=\tiny\color{igmis-muted},
+    numbersep=8pt,
+    xleftmargin=18pt
+}
+
 % Semantic inline helpers
 \newcommand{\code}[1]{\texttt{#1}}
 \newcommand{\shape}[1]{\texttt{#1}}
