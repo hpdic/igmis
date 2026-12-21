@@ -13,12 +13,16 @@
 \newcolumntype{Y}{>{\raggedright\arraybackslash}X}
 \usepackage{enumitem}
 \usepackage{listings}
+\usepackage{placeins}
 \usepackage{titlesec}
 \usepackage[titles]{tocloft}
 \renewcommand{\cftchappresnum}{Chapter~}
-\newlength{\igmischapnumwidth}
-\settowidth{\igmischapnumwidth}{\cftchapfont Appendix~A\quad}
-\setlength{\cftchapnumwidth}{\igmischapnumwidth}
+% Same gap after "Chapter 4" and "Appendix A"; measured in the body font
+\newlength{\igmisappnumwidth}
+\AtBeginDocument{%
+  \settowidth{\cftchapnumwidth}{\normalfont\normalsize\cftchapfont Chapter~4\hspace{1.25em}}%
+  \settowidth{\igmisappnumwidth}{\normalfont\normalsize\cftchapfont Appendix~A\hspace{1.25em}}}
+\setlength{\cftbeforechapskip}{0.5em}
 \usepackage{fancyhdr}
 \usepackage[backend=biber, style=numeric, sorting=none, refsection=chapter, doi=false, url=false, eprint=false, isbn=false]{biblatex}
 \addbibresource{references.bib}
