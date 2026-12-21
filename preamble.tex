@@ -103,6 +103,31 @@
     showstringspaces=false
 }
 
+% CUDA code listings: syntax colors and line numbers
+\definecolor{code-kw}{HTML}{1B4F72}
+\definecolor{code-api}{HTML}{117A65}
+\definecolor{code-cm}{HTML}{7F8C8D}
+\definecolor{code-str}{HTML}{A93226}
+\definecolor{code-pp}{HTML}{7D3C98}
+\lstdefinelanguage{CUDA}[ISO]{C++}{
+    morekeywords={__global__,__device__,__host__,__shared__,size_t,nullptr,static_cast},
+    morekeywords=[2]{blockIdx,blockDim,threadIdx,gridDim,__syncthreads,cudaMalloc,cudaMemcpy,cudaFree,cudaDeviceSynchronize,cudaGetLastError,cudaGetErrorString,cudaError_t,cudaSuccess,cudaMemcpyHostToDevice,cudaMemcpyDeviceToHost},
+    morekeywords=[3]{CUDA_CHECK},
+}
+\lstdefinestyle{cuda}{
+    language=CUDA,
+    keywordstyle=\color{code-kw},
+    keywordstyle=[2]\color{code-api},
+    keywordstyle=[3]\color{code-pp},
+    commentstyle=\color{code-cm}\itshape,
+    stringstyle=\color{code-str},
+    moredelim=[l][\color{code-pp}]{\#},
+    numbers=left,
+    numberstyle=\tiny\color{igmis-muted},
+    numbersep=8pt,
+    xleftmargin=18pt
+}
+
 % Semantic inline helpers
 \newcommand{\code}[1]{\texttt{#1}}
 \newcommand{\shape}[1]{\texttt{#1}}

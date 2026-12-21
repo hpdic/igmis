@@ -25,6 +25,113 @@ GH200 & 96 or 144~GB & 4 or 4.9~TB/s & 990 & 1,979 & NVLink-C2C, 900~GB/s \\
 
 The A100 and the H100 exchange data with the CPU of the server through Peripheral Component Interconnect Express (PCIe). The GH200 replaces PCIe with NVLink Chip-to-Chip (NVLink-C2C) at 900~GB/s, about \code{900 / 128 $\approx$ 7} times the 128~GB/s of the PCIe Gen5 link of the H100. With direct access to the 480~GB of CPU memory through NVLink-C2C, the GPU of the GH200 reaches up to \code{144 + 480 = 624}~GB of fast memory, compared with 80~GB of HBM on the A100 or the H100.
 
+\section{Streaming Multiprocessors and Memory Hierarchy}
+\label{sec:gpu-sm}
+
+A GPU devotes most of the chip to thousands of simple cores that finish many threads together, whereas a CPU devotes most of the chip to caches and branch prediction that finish one thread fast. Table~\ref{tab:cpu-vs-gpu} compares the two on one server with two AMD EPYC 7763 CPUs and one A100 80~GB PCIe GPU, with every number measured on the same machine. The GPU offers 54 times the cores, 6.8 times the memory bandwidth, and 5.4 times the throughput of matrix multiplications in 32-bit floating point (FP32), but only 0.16 times the memory capacity. Data from the CPU reach the GPU through PCIe at only 13~GB/s. A GPU therefore pays off when the data already sit in GPU memory and the work spreads over many threads.
+
+\begin{table}[!htb]
+\centering
+\small
+\caption{CPU and GPU of one server, measured on the same machine.}
+\label{tab:cpu-vs-gpu}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}l l l r@{}}
+\toprule
+\term{Measure} & \term{2 $\times$ AMD EPYC 7763 CPU} & \term{A100 80~GB PCIe GPU} & \term{Ratio} \\
+\midrule
+Cores & 128 & 6,912 FP32 cores & 54$\times$ \\
+Memory capacity & 503~GB & 79~GB & 0.16$\times$ \\
+Memory bandwidth & 235~GB/s & 1,594~GB/s & 6.8$\times$ \\
+FP32 matrix multiplication & 3.5~TFLOPS & 19.0~TFLOPS & 5.4$\times$ \\
+Copy from CPU to GPU & -- & 13~GB/s over PCIe & -- \\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+A GPU is built from many copies of one small processor called a \defn{streaming multiprocessor (SM)}. The A100 has 108 SMs~\cite{nvidia-a100-wp}. Figure~\ref{fig:sm-a100} shows that every SM consists of 4 processing blocks around 192~KB of memory that serves as both the L1 cache and the shared memory of the SM. Every processing block has a warp scheduler, a register file of 16,384 registers of 32 bits (64~KB), 16 cores for 32-bit integers (INT32), 16 cores for FP32, 8 cores for 64-bit floating point (FP64), one Tensor Core, and 8 load and store units. An SM therefore holds \code{4 $\times$ 16 = 64} FP32 cores, for \code{108 $\times$ 64 = 6,912} FP32 cores in the GPU. The 4 Tensor Cores of an SM run the matrix multiplications of Section~\ref{sec:core-systems}.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{A-gpu/figures/sm_a100.pdf}
+\caption{One streaming multiprocessor of the NVIDIA A100 with its 4 processing blocks.}
+\label{fig:sm-a100}
+\end{figure}
+
+Memory farther from the cores is larger and slower, as Figure~\ref{fig:mem-hierarchy} shows for the A100 of Table~\ref{tab:cpu-vs-gpu}. Every thread keeps its working values in registers of the processing block. The L1 cache keeps recently read data automatically, while shared memory holds data that the program places there on purpose, and both answer in 39 cycles (28~ns). The 40~MB L2 cache serves all SMs in 211 cycles (150~ns). HBM sits off the GPU chip in the same package, holds 80~GB, and answers in 555 cycles (393~ns) at 1,594~GB/s. A read from HBM thus takes about \code{555 / 39 $\approx$ 14} times as long as a read from the L1 cache. Fast GPU programs therefore keep reused data close to the cores, the goal behind FlashAttention~\cite{dao2022flashattention} (Section~\ref{sec:activations}).
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{A-gpu/figures/memory_hierarchy.pdf}
+\caption{Memory hierarchy of an A100 80~GB PCIe GPU, measured on one server.}
+\label{fig:mem-hierarchy}
+\end{figure}
+
+\section{Warps and SIMT Execution}
+\label{sec:gpu-warps}
+
+The GPU schedules threads in groups of 32 called \defn{warps}~\cite{nvidia-a100-wp}. In every cycle, the warp scheduler of a processing block picks one ready warp and issues the next instruction of the warp to the cores. One FP32 instruction of a full warp occupies a processing block for \code{32 / 16 = 2} cycles, because the block has 16 FP32 cores for the 32 threads of the warp. An SM keeps up to 64 warps at once, or \code{64 $\times$ 32 = 2,048} threads. Many resident warps hide the latency of memory, because the scheduler issues instructions of other warps while one warp waits the 555 cycles of an HBM read (Section~\ref{sec:gpu-sm}).
+
+Under \defn{single instruction, multiple threads (SIMT)}, the 32 threads of a warp execute the same instruction at the same time, every thread on data in registers of the thread. For example, the instruction \mbox{\code{c = a + b}} adds 32 different pairs of numbers in one step. Threads of one warp that take different branches of an \code{if} break this lockstep, as in Listing~\ref{lst:divergence}, where \code{tid} numbers the threads of a kernel consecutively.
+
+\begin{lstlisting}[style=cuda, caption={Two paths of an if statement inside one warp.}, label={lst:divergence}]
+if (tid % 2 == 0)
+    x = f();   // path A: even threads
+else
+    x = g();   // path B: odd threads
+\end{lstlisting}
+
+Inside every warp, the 16 even threads take path A and the 16 odd threads take path B. The warp therefore runs path A while the odd threads wait and then path B while the even threads wait, a slowdown called \defn{branch divergence} that halves the throughput~\cite{nvidia-cuda-bp}. The condition \mbox{\code{(tid / 32) \% 2 == 0}} instead gives the same answer to all 32 threads of a warp and causes no divergence.
+
+\section{CUDA Programming}
+\label{sec:cuda}
+
+Programs for NVIDIA GPUs use the programming model CUDA (Compute Unified Device Architecture)~\cite{nvidia-cuda-pg}. In CUDA, the CPU launches a function called a \defn{kernel} on the GPU, marked \code{\_\_global\_\_}, while functions marked \code{\_\_device\_\_} run on the GPU and are called from the GPU. Every kernel launch starts a \defn{grid} of \defn{thread blocks}, each with up to 1,024 threads~\cite{nvidia-a100-wp}. The GPU places every thread block on one SM and schedules the thread blocks independently, in no guaranteed order. Inside a block, the threads share the shared memory of the SM and wait for each other at the barrier \code{\_\_syncthreads()}. Block sizes are usually multiples of 32, because the hardware splits every thread block into warps of 32 threads. Built-in variables tell every thread where the thread sits: \code{blockIdx.x} numbers the block, \code{blockDim.x} gives the threads per block, and \code{threadIdx.x} numbers the thread inside the block. The thread number \code{tid = blockIdx.x * blockDim.x + threadIdx.x} of Section~\ref{sec:gpu-warps} then selects the data of the thread.
+
+A kernel reads and writes only GPU memory, leaving the CPU to move the data. Listing~\ref{lst:vecadd} shows the complete pattern for adding two vectors of \code{n} floats. The kernel contains no loop, because every thread adds one element, and the test \mbox{\code{tid < n}} stops the extra threads of the last block. By convention, the prefix \code{h\_} marks pointers to CPU memory and the prefix \code{d\_} marks pointers to GPU memory. The CPU allocates GPU memory with \code{cudaMalloc} and copies the inputs into GPU memory with \code{cudaMemcpy}. The launch \code{vecAdd<<<numBlocks, threadsPerBlock>>>} returns immediately, and \code{cudaDeviceSynchronize} makes the CPU wait for the GPU before copying the result back.
+
+\begin{lstlisting}[style=cuda, float=!htb, caption={Adding two vectors on the GPU with CUDA.}, label={lst:vecadd}]
+#include <cuda_runtime.h>
+
+// Kernel: every thread adds one element.
+__global__ void vecAdd(const float* a, const float* b, float* c, int n) {
+    int tid = blockIdx.x * blockDim.x + threadIdx.x;
+    if (tid < n) {
+        c[tid] = a[tid] + b[tid];
+    }
+}
+
+// Host: allocate, copy in, launch, wait, copy out, free.
+void addOnGpu(const float* h_a, const float* h_b, float* h_c, int n) {
+    const size_t bytes = static_cast<size_t>(n) * sizeof(float);
+    float *d_a = nullptr, *d_b = nullptr, *d_c = nullptr;
+    cudaMalloc(&d_a, bytes);
+    cudaMalloc(&d_b, bytes);
+    cudaMalloc(&d_c, bytes);
+    cudaMemcpy(d_a, h_a, bytes, cudaMemcpyHostToDevice);
+    cudaMemcpy(d_b, h_b, bytes, cudaMemcpyHostToDevice);
+
+    const int threadsPerBlock = 256;   // a multiple of the warp size 32
+    const int numBlocks = (n + threadsPerBlock - 1) / threadsPerBlock;
+    vecAdd<<<numBlocks, threadsPerBlock>>>(d_a, d_b, d_c, n);
+    cudaDeviceSynchronize();           // wait for the kernel to finish
+
+    cudaMemcpy(h_c, d_c, bytes, cudaMemcpyDeviceToHost);
+    cudaFree(d_a);
+    cudaFree(d_b);
+    cudaFree(d_c);
+}
+\end{lstlisting}
+
+\defn{Memory coalescing} merges the memory accesses of the 32 threads of a warp into as few transactions of 32 bytes as the addresses allow~\cite{nvidia-cuda-bp}. Because consecutive threads of \code{vecAdd} read consecutive 4-byte floats, the 32 reads of a warp cover \code{32 $\times$ 4 = 128} bytes in \code{128 / 32 = 4} transactions (Figure~\ref{fig:coalescing}a). If thread \code{tid} instead reads element \mbox{\code{32 * tid}}, every read falls into a different 32-byte segment (Figure~\ref{fig:coalescing}b). The warp then needs 32 transactions for the same 128 useful bytes, or \code{32 / 4 = 8} times the memory traffic. For memory-bound work such as LLM decode (Section~\ref{sec:core-systems}), coalescing decides how much of the HBM bandwidth carries useful data.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{A-gpu/figures/coalescing.pdf}
+\caption{Memory accesses of one warp with coalesced reads (a) and with reads 32 floats apart (b).}
+\label{fig:coalescing}
+\end{figure}
+
 \section{GPUs Within a Node}
 \label{sec:intra-node}
 
