@@ -1,27 +1,17 @@
 # Introduction to Generative Machine Intelligence Systems (IGMIS)
 
-Systems-first lecture notes (in LaTeX) on how modern generative AI models are trained and served.
+Systems-first lecture notes (in LaTeX) on Large Language Model (LLM) training and inference, video world models, and information retrieval systems, with appendices on GPU architecture and parallel and distributed computing.
 
 > **Note**: This repository contains the author's personal lecture notes, shared publicly as-is. You are welcome to read and fork the repository, but the author has no obligation to respond to issues, review pull requests, or provide support.
-
-## Philosophy
-
-- **Real systems first, no intro chapter**: start directly with how a Large Language Model (LLM) trains and executes on hardware.
-- **Lecture-note density**: bullet points structured like technical slides, without textbook filler.
-- **Hardware accounting over math formulas**: explain mechanisms via tensor shapes (`[B, T, D]`), memory bytes, arithmetic intensity, and collective communication rather than derivations.
-- **Minimal runnable examples**: every chapter pairs notes with standalone PyTorch scripts that run out-of-the-box on both GPU (default: NVIDIA H100) and CPU.
-- **Running examples**:
-  - **DeepSeek-V3 and DeepSeek-R1** (primary): Multi-head Latent Attention (MLA), Mixture-of-Experts (MoE), FP8 training, DualPipe, Multi-Token Prediction (MTP), and Group Relative Policy Optimization (GRPO).
-  - **Qwen2.5 and Qwen3** (dense baseline): Grouped-Query Attention (GQA) reference architecture for contrast.
 
 ## Contents
 
 | Chapter | Topic | Lecture Notes | Lab Guide | Code | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **01** | LLM Training Systems | [01-training/chap01.tex](01-training/chap01.tex) | [01-training/lab01.tex](01-training/lab01.tex) | [tiny_train.py](01-training/code/tiny_train.py) | Draft |
-| **02** | LLM Inference Systems | [02-inference/chap02.tex](02-inference/chap02.tex) | Planned | Planned | Planned |
-| **03** | World Model Systems | [03-world-model/chap03.tex](03-world-model/chap03.tex) | Planned | Planned | Planned |
-| **04** | Information Retrieval Systems | [04-retrieval/chap04.tex](04-retrieval/chap04.tex) | Planned | Planned | Planned |
+| **02** | LLM Inference Systems | [02-inference/chap02.tex](02-inference/chap02.tex) | Planned | Planned | Draft |
+| **03** | World Model Systems | [03-world-model/chap03.tex](03-world-model/chap03.tex) | Planned | Planned | Draft |
+| **04** | Information Retrieval Systems | [04-retrieval/chap04.tex](04-retrieval/chap04.tex) | Planned | Planned | Outline |
 | **A** | GPU Architecture and Execution (appendix) | [A-gpu/chapA.tex](A-gpu/chapA.tex) | — | — | Draft |
 | **B** | Parallel and Distributed Computing (appendix) | [B-parallel/chapB.tex](B-parallel/chapB.tex) | — | — | Draft |
 
@@ -29,7 +19,7 @@ Systems-first lecture notes (in LaTeX) on how modern generative AI models are tr
 
 ## Build PDFs
 
-Requires TeX Live (`pdflatex` and `latexmk`).
+Requires TeX Live (`pdflatex`, `biber`, and `latexmk`).
 
 ```bash
 make          # builds both igmis.pdf (lecture notes) and igmis-labs.pdf (lab manual)
@@ -48,4 +38,18 @@ python 01-training/code/tiny_train.py
 
 # Force CPU execution (FP32)
 python 01-training/code/tiny_train.py --device cpu
+```
+
+## Citation
+
+If you find these lecture notes useful in your work, please cite them as:
+
+```bibtex
+@misc{zhao2026igmis,
+  author       = {Dongfang Zhao},
+  title        = {Introduction to Generative Machine Intelligence Systems},
+  year         = {2026},
+  howpublished = {Lecture notes, University of Washington},
+  url          = {https://github.com/hpdic/igmis}
+}
 ```
